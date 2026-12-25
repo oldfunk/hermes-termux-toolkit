@@ -21,35 +21,27 @@
 2. **预 GKI 设备 marker 穿透**：Android 12 等老内核（无 `-android` 字样）的 `platform_release` 里没有 `android`，上游 `'android' not in platform_release` 的门控被穿透，uv 会去解析 manylinux 的 `nemo-relay`/`quickjs-ng` wheel，装到 Bionic 上必然失败。脚本检测后给 marker 加 `sys_platform != 'android'`，与上游意图（#76469）一致；GKI 设备和非 Android 平台为 no-op。
 3. **下载完整性**：手机 Wi-Fi 慢且易断——可续传下载（`curl -C -`，重试 5 次）+ gzip 完整性校验 + tarball 顶层目录核对；校验锚点绑官方仓库，任何截断都会被拦下而不是带病解压。
 
-## 快速开始
+## 快速开始（一行装好，其余全是一条命令）
 
 ```bash
-# 1) 前置：Termux 官方源装 uv 与 git（不要用第三方源覆盖官方源）
-pkg install -y uv git curl
-
-# 2) 克隆本仓库（脚本在 bin/）
-git clone https://github.com/oldfunk/hermes-termux-toolkit.git
-cd hermes-termux-toolkit/bin
-
-# 3) 拉最新稳定版、串行构建、自检、切换（约数分钟，取决于网络）
-./hermes-termux-update.sh            # 或指定版本 ./hermes-termux-update.sh v1.1.1
-
-# 4) 只构建不切换，先看自检结果
-./hermes-termux-update.sh v1.1.1 --no-switch
-
-# 5) 重启网关加载新代码（顺序：先停旧 PID，再起新；不要双网关）
-hermes gateway run --quiet
-
-# 6) 自检（分级输出；[EXPECTED] 是源码部署的正常现象，不是故障）
-./hermes-doctor.sh
-./hermes-doctor.sh --fix             # 顺便修复 [FIXABLE] 的配置残留
+curl -fsSL https://raw.githubusercontent.com/oldfunk/hermes-termux-toolkit/main/install.sh | bash
 ```
 
-回滚（仅代码；DB 迁移单向，必要时配合升级前备份）：
+装完就有 `hermes-termux` 命令（像官方 `hermes update` 那样用子命令）：
 
 ```bash
-./hermes-rollback.sh v1.1.0
+hermes-termux install            # 首次安装（= 更新同一引擎）
+hermes-termux update             # 更新到最新稳定版；hermes-termux update v1.1.1 指定版本
+hermes-termux update --no-switch # 只构建+自检，不切换
+hermes-termux doctor             # 分级自检；hermes-termux doctor --fix 顺手修配置残留
+hermes-termux status             # 看当前版本 / 已构建版本 / 上游最新
+hermes-termux rollback           # 回滚到上一个版本（或 hermes-termux rollback v1.1.0）
+hermes gateway run --quiet       # 更新后重启网关加载新代码（先停旧 PID，不要双网关）
 ```
+
+手动方式（不用一行脚本）：`pkg install -y uv git curl` → `git clone https://github.com/oldfunk/hermes-termux-toolkit.git` → `ln -sf ~/hermes-termux-toolkit/bin/hermes-termux.sh $PREFIX/bin/hermes-termux` → `hermes-termux install`。底层脚本 `bin/hermes-termux-update.sh` 等仍可直接调用。
+
+回滚仅代码；DB 迁移单向，必要时配合升级前备份：
 
 升级前会自动备份吗？不会自动改用户数据——`hermes-termux-update.sh` 只管代码构建与切换，**从不触碰 `~/.hermes`**（配置、state.db、auth、skills 都留在原地，由 Hermes 自己迁移）。强烈建议首次切换新版本前手动备份一次：
 
@@ -121,35 +113,27 @@ Three more traps are fixed (see script comments for details):
 2. **Pre-GKI marker slip-through**: on old kernels without `-android` in `platform_release` (e.g. Android 12), upstream's `'android' not in platform_release` gate lets the linux/aarch64 arm match, so uv resolves manylinux wheels for `nemo-relay`/`quickjs-ng` that cannot install on Bionic. The script detects this and adds a `sys_platform != 'android'` guard, matching upstream intent (#76469). No-op on GKI devices and non-Android.
 3. **Download integrity**: phone Wi-Fi is slow and flaky — resumable download (`curl -C -`, 5 retries) + gzip integrity check + top-level directory verification. Truncation is caught instead of extracting a corrupt tree.
 
-## Quick start
+## Quick start (one line to install, one command per job)
 
 ```bash
-# 1) Prerequisites: uv + git from the official Termux repos
-pkg install -y uv git curl
-
-# 2) Clone this repo (scripts live in bin/)
-git clone https://github.com/oldfunk/hermes-termux-toolkit.git
-cd hermes-termux-toolkit/bin
-
-# 3) Fetch latest stable, build serially, self-check, switch (minutes, network-dependent)
-./hermes-termux-update.sh            # or pin a version: ./hermes-termux-update.sh v1.1.1
-
-# 4) Build + check only, no switch
-./hermes-termux-update.sh v1.1.1 --no-switch
-
-# 5) Restart the gateway to load the new code (stop old PID first; never two gateways)
-hermes gateway run --quiet
-
-# 6) Self-check (graded output; [EXPECTED] is normal for a source deploy)
-./hermes-doctor.sh
-./hermes-doctor.sh --fix             # also apply [FIXABLE] config remedies
+curl -fsSL https://raw.githubusercontent.com/oldfunk/hermes-termux-toolkit/main/install.sh | bash
 ```
 
-Rollback (code only; DB migrations are one-way — restore the pre-upgrade backup if needed):
+That gives you a `hermes-termux` command (subcommands, like the official `hermes update`):
 
 ```bash
-./hermes-rollback.sh v1.1.0
+hermes-termux install            # first install (same engine as update)
+hermes-termux update             # latest stable; hermes-termux update v1.1.1 to pin
+hermes-termux update --no-switch # build + check only, no switch
+hermes-termux doctor             # graded self-check; add --fix to apply remedies
+hermes-termux status             # current / built / newest upstream at a glance
+hermes-termux rollback           # previous release (or hermes-termux rollback v1.1.0)
+hermes gateway run --quiet       # restart gateway to load new code (stop old PID first)
 ```
+
+Manual route (no one-liner): `pkg install -y uv git curl` → `git clone https://github.com/oldfunk/hermes-termux-toolkit.git` → `ln -sf ~/hermes-termux-toolkit/bin/hermes-termux.sh $PREFIX/bin/hermes-termux` → `hermes-termux install`. The scripts in `bin/` remain directly callable.
+
+Rollback is code-only; DB migrations are one-way — restore the pre-upgrade backup if needed.
 
 Does it auto-back up? No — `hermes-termux-update.sh` only builds and switches code; it **never touches `~/.hermes`** (config, state.db, auth, skills stay put and are migrated by Hermes itself). Back up manually before switching to a new version for the first time:
 
