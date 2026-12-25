@@ -37,7 +37,7 @@ hermes-termux rollback           # previous release (or rollback <tag>)
 hermes gateway run --quiet       # restart gateway to load new code (see rules)
 ```
 
-Manual equivalent: `pkg install -y uv git curl`, clone
+Manual equivalent: `pkg install -y uv git curl clang rust build-essential pkg-config libjpeg-turbo libtiff libwebp libheif`, clone
 `https://github.com/oldfunk/hermes-termux-toolkit.git`, link
 `bin/hermes-termux.sh` to `$PREFIX/bin/hermes-termux`, then run the
 commands above. Prerequisites come from the official Termux repositories
@@ -58,9 +58,14 @@ only — do not point apt at third-party mirrors.
    The update engine itself builds code only and never touches `~/.hermes`.
 3. **Build without switching:** `hermes-termux update --no-switch`
    (add a tag to pin one). A cold serial build takes a long time on a
-   phone — that is normal. Judge progress by the live build process and
-   the toolkit's progress line, not by log growth alone: a single Rust
-   crate can compile for minutes with a static log tail.
+   phone — tens of minutes on a recent device, longer on old hardware.
+   Slow is certain and normal; never promise an ETA from another phone's
+   numbers. Judge progress by the live build process and the toolkit's
+   progress line, not by log growth alone: a single Rust crate can
+   compile for minutes with a static log tail.
+   Prerequisites on a fresh Termux (missing any fails mid-build):
+   `uv git curl clang rust build-essential pkg-config libjpeg-turbo
+   libtiff libwebp libheif` — the bootstrap installs them.
 4. **Switch + restart:** run `hermes-termux update` (or the activate step
    the toolkit offers), then restart the gateway: stop the old gateway
    PID, then start `hermes gateway run --quiet`. Verify with
@@ -102,6 +107,12 @@ instead of concluding "clean" from `--version` alone.
 
 ## Hard rules
 
+- **Concurrency stays serial (1) by default.** `--fast` (2) is refused
+  unless phantom-process monitoring is off
+  (`settings_enable_monitor_phantom_procs=false`, e.g. the developer-options
+  child-process toggle). With monitoring on, parallel builds risk a
+  silent SIGKILL (no log line, half-built tree); never default to 4-way.
+  The script never changes system settings for you.
 - **Never run two gateways** against the same `~/.hermes` (same port,
   same lock). Stop the old PID before starting the new one.
 - **Never overwrite the apt-owned tree** if Hermes was installed from the

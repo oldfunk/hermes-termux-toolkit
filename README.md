@@ -12,7 +12,7 @@
 |---|---|
 | `hermes update` 直接拒绝（apt-termux） | 拉官方稳定版源码 tarball 本地构建 |
 | apt 包 `hermes-agent` 滞后且不可自修 | 任意官方稳定 tag，`current` 符号链接原子切换 |
-| 并行 `uv sync` 撞 Android 子进程上限必失败，连构建都完不成 | 全串行：`UV_CONCURRENT_*=1`、`CARGO/MAKEFLAGS=1` |
+| 并行 `uv sync` 撞 Android 子进程上限必失败，连构建都完不成 | 默认锁 1 串行：`UV_CONCURRENT_*=1`、`CARGO/MAKEFLAGS=1`；`--fast`（并发 2）仅在系统关闭子进程监控时放行 |
 | 一堆看似报错的警告（`vunknown`、`install out of sync`、`nemo_relay` 缺失）吓退用户、误导排障 | `hermes-doctor` 分级：`[OK] / [EXPECTED] / [FIXABLE] / [WARN]`，每条给结论而非只报错 |
 
 还顺手修了三个不修就会翻车的坑（详见脚本注释）：
@@ -33,13 +33,16 @@ curl -fsSL https://raw.githubusercontent.com/oldfunk/hermes-termux-toolkit/main/
 hermes-termux install            # 首次安装（= 更新同一引擎）
 hermes-termux update             # 更新到最新稳定版；hermes-termux update <TAG> 指定版本（如 v1.1.1）
 hermes-termux update --no-switch # 只构建+自检，不切换
+hermes-termux update --fast      # 并发 2（仅当系统关闭子进程监控时放行，见下）
 hermes-termux doctor             # 分级自检；hermes-termux doctor --fix 顺手修配置残留
 hermes-termux status             # 看当前版本 / 已构建版本 / 上游最新
 hermes-termux rollback           # 回滚到上一个版本（或 hermes-termux rollback <TAG>）
 hermes gateway run --quiet       # 更新后重启网关加载新代码（先停旧 PID，不要双网关）
 ```
 
-手动方式（不用一行脚本）：`pkg install -y uv git curl` → `git clone https://github.com/oldfunk/hermes-termux-toolkit.git` → `ln -sf ~/hermes-termux-toolkit/bin/hermes-termux.sh $PREFIX/bin/hermes-termux` → `hermes-termux install`。底层脚本 `bin/hermes-termux-update.sh` 等仍可直接调用。
+手动方式（不用一行脚本）：`pkg install -y uv git curl clang rust build-essential pkg-config libjpeg-turbo libtiff libwebp libheif` → `git clone https://github.com/oldfunk/hermes-termux-toolkit.git` → `ln -sf ~/hermes-termux-toolkit/bin/hermes-termux.sh $PREFIX/bin/hermes-termux` → `hermes-termux install`。底层脚本 `bin/hermes-termux-update.sh` 等仍可直接调用。前置缺任何一个都会在构建中途以“找不到头文件/编译器”的形式失败——一行脚本已自动检查并补齐这一整套。
+
+**手机上构建慢是肯定的，请先有预期**：冷的串行构建在较新手机上也要几十分钟，老设备更久；单个大 crate（如 Rust 扩展）编译几分钟没有新日志属正常，不是卡死。终端里有进度条显示当前正在编译的包；日志停在某一行不动时，先看进程还在不在跑，再下结论。`--fast` 并发 2 只在系统关闭子进程监控时才放行（否则拒绝并说明），默认仍是锁 1 的串行——放开到 4 路在实测中会被系统静默杀掉、留下半成品。
 
 回滚仅代码；DB 迁移单向，必要时配合升级前备份：
 
@@ -83,7 +86,9 @@ $PREFIX/bin/hermes          # wrapper: exec current/.venv/bin/python -m hermes_c
 - 每次 CLI 仍可能打印 `install out of sync (ffmpeg/npm/ripgrep)`：它们走系统 PATH（`pkg` 的版本通常更新），只是没登记进 Hermes 的 pm store。**不要**为此跑 `hermes pm install`——会让工具链双份并存。
 - `nemo_relay` 的 `ModuleNotFoundError`：Termux 必然，relay 自动 no-op，详见 doctor。
 - 切换后必须重启网关才生效；同一 `~/.hermes` 绝不能双网关。
-- 前置只需 `pkg install uv git curl`（官方源）。不需要也不应把 apt 源换成第三方镜像来“加速”——供应链完整性优先。
+- 前置（官方源）：`uv git curl clang rust build-essential pkg-config libjpeg-turbo libtiff libwebp libheif`（一行脚本自动补齐）。不要把 apt 源换成第三方镜像来“加速”——供应链完整性优先。
+- **手机构建慢是常态**：冷串行构建几十分钟起步，老设备更久；单个 crate 编译期间日志可以几分钟不动，用进度条/进程状态判断，别误判为卡死。
+- 并发默认锁 1；`--fast`（2）仅在子进程监控关闭时放行，监控开启时脚本拒绝并解释（并行构建可能被系统静默杀掉）。
 
 ## 给 agent 的 skill
 
@@ -108,7 +113,7 @@ A lightweight toolkit to install / update Hermes Agent on Termux from the offici
 |---|---|
 | `hermes update` hard-refuses (apt-termux) | Downloads the official stable source tarball and builds locally |
 | `hermes-agent` apt package lags and can't be self-fixed | Any official stable tag; atomic `current` symlink switch |
-| Parallel `uv sync` blows Android's child-process budget and never finishes | Fully serial: `UV_CONCURRENT_*=1`, `CARGO/MAKEFLAGS=1` |
+| Parallel `uv sync` blows Android's child-process budget and never finishes | Serial by default (`UV_CONCURRENT_*=1`, `CARGO/MAKEFLAGS=1`); `--fast` (2) only when system child-process monitoring is off |
 | Alarming warnings (`vunknown`, `install out of sync`, missing `nemo_relay`) scare users and mislead debugging | `hermes-doctor` grades findings: `[OK] / [EXPECTED] / [FIXABLE] / [WARN]`, each with a conclusion, not just an error |
 
 Three more traps are fixed (see script comments for details):
@@ -129,13 +134,16 @@ That gives you a `hermes-termux` command (subcommands, like the official `hermes
 hermes-termux install            # first install (same engine as update)
 hermes-termux update             # latest stable; hermes-termux update <TAG> to pin (e.g. v1.1.1)
 hermes-termux update --no-switch # build + check only, no switch
+hermes-termux update --fast      # concurrency 2 (only if system monitoring is off)
 hermes-termux doctor             # graded self-check; add --fix to apply remedies
 hermes-termux status             # current / built / newest upstream at a glance
 hermes-termux rollback           # previous release (or hermes-termux rollback <TAG>)
 hermes gateway run --quiet       # restart gateway to load new code (stop old PID first)
 ```
 
-Manual route (no one-liner): `pkg install -y uv git curl` → `git clone https://github.com/oldfunk/hermes-termux-toolkit.git` → `ln -sf ~/hermes-termux-toolkit/bin/hermes-termux.sh $PREFIX/bin/hermes-termux` → `hermes-termux install`. The scripts in `bin/` remain directly callable.
+Manual route (no one-liner): `pkg install -y uv git curl clang rust build-essential pkg-config libjpeg-turbo libtiff libwebp libheif` → `git clone https://github.com/oldfunk/hermes-termux-toolkit.git` → `ln -sf ~/hermes-termux-toolkit/bin/hermes-termux.sh $PREFIX/bin/hermes-termux` → `hermes-termux install`. The scripts in `bin/` remain directly callable. Missing any prerequisite fails mid-build (no compiler / missing headers) — the one-liner checks and installs the full set.
+
+**Phone builds are slow, full stop — set expectations first**: a cold serial build takes tens of minutes on a recent phone and longer on old hardware; a single large crate can compile for minutes with no new log lines. That is not a hang. The terminal progress bar shows the crate currently compiling; if the log looks frozen, check the build process is alive before concluding anything. `--fast` (concurrency 2) is only honored with system child-process monitoring off (otherwise refused with an explanation); the default stays at serial 1 — 4-way builds were observed being silently killed, leaving a half-built tree.
 
 Rollback is code-only; DB migrations are one-way — restore the pre-upgrade backup if needed.
 
@@ -179,7 +187,9 @@ $PREFIX/bin/hermes          # wrapper: exec current/.venv/bin/python -m hermes_c
 - CLI runs may still print `install out of sync (ffmpeg/npm/ripgrep)`: they resolve via the system PATH (usually newer `pkg` builds) and are simply unregistered in Hermes' pm store. Do **not** run `hermes pm install` to silence it — that duplicates the toolchain.
 - `nemo_relay` `ModuleNotFoundError`: inevitable on Termux; relay no-ops automatically. See doctor.
 - Restart the gateway after switching; never run two gateways against the same `~/.hermes`.
-- Prerequisites are just `pkg install uv git curl` from the official repos. Don't point apt at third-party mirrors to "speed things up" — supply-chain integrity first.
+- Prerequisites (official repos): `uv git curl clang rust build-essential pkg-config libjpeg-turbo libtiff libwebp libheif` (the one-liner installs the full set). Don't point apt at third-party mirrors to "speed things up" — supply-chain integrity first.
+- **Slow phone builds are normal**: cold serial builds take tens of minutes at least, longer on old devices; a single crate may compile for minutes with a static log. Judge by the progress bar / live process, not by log growth.
+- Concurrency defaults to serial 1; `--fast` (2) is honored only with child-process monitoring off and refused with an explanation otherwise (parallel builds can be silently killed).
 
 ## Skill for agents
 

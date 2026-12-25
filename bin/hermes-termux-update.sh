@@ -12,10 +12,15 @@
 # restarted; nothing is killed or replaced underneath it.
 #
 # Usage:
-#   hermes-termux-update.sh [TAG] [--no-switch] [--keep-tarball]
+#   hermes-termux-update.sh [TAG] [--no-switch] [--keep-tarball] [--fast]
 #     TAG          release tag like v1.1.1; default: latest stable from GitHub
 #     --no-switch  build + self-check only, do not activate
 #     --keep-tarball  keep releases/<TAG>.tar.gz after a successful build
+#     --fast       concurrency 2 instead of the default serial 1. Only
+#                  honored when Android's phantom-process monitoring is
+#                  off (settings_enable_monitor_phantom_procs=false);
+#                  otherwise refuses and explains. Default stays serial:
+#                  4-way builds are silently SIGKILLed by the system.
 # Env:
 #   HERMES_SRC_ROOT       install root (default ~/hermes-src)
 #   HERMES_BASE_PYTHON    interpreter for the venv (default $PREFIX/bin/python3)
@@ -29,10 +34,12 @@ PY="${HERMES_BASE_PYTHON:-$PREFIX/bin/python3}"
 VERSION=""
 SWITCH=1
 KEEP_TARBALL=0
+FAST=0
 for arg in "$@"; do
   case "$arg" in
     --no-switch) SWITCH=0 ;;
     --keep-tarball) KEEP_TARBALL=1 ;;
+    --fast) FAST=1 ;;
     -*) echo "unknown option: $arg" >&2; exit 2 ;;
     *) VERSION="$arg" ;;
   esac
@@ -44,6 +51,28 @@ for cand in "${HERMES_UV:-}" "$PREFIX/bin/uv" "$ROOT/bin/uv"; do
 done
 [ -n "$UV" ] || { echo "error: uv not found. Run: pkg install uv  (or set HERMES_UV)" >&2; exit 1; }
 [ -x "$PY" ] || { echo "error: python not found at $PY (expected Termux python3)" >&2; exit 1; }
+
+# Concurrency policy: default serial (1) — safe on every device. --fast
+# raises it to 2, but only when Android's phantom-process monitoring is
+# off; with monitoring on, an aggressive build can be SIGKILLed silently
+# (see upstream issues about Termux builds being killed mid-sync).
+CONCURRENCY=1
+if [ "$FAST" = 1 ]; then
+  phantom="$(getprop persist.sys.fflag.override.settings_enable_monitor_phantom_procs 2>/dev/null || echo '')"
+  if [ "$phantom" = "false" ]; then
+    CONCURRENCY=2
+    echo "   --fast: phantom-process monitoring is off; using concurrency 2 (default is serial 1)."
+    echo "          Clean-room builds on phones are still slow — expect tens of minutes."
+  else
+    echo "error: --fast refused: Android phantom-process monitoring is not off" >&2
+    echo "       (settings_enable_monitor_phantom_procs='${phantom:-unknown}')." >&2
+    echo "       With monitoring on, parallel builds risk a silent SIGKILL with no" >&2
+    echo "       log line. Re-run without --fast for the serial build, or turn off" >&2
+    echo "       child-process restrictions yourself (developer options); this" >&2
+    echo "       script never changes system settings for you." >&2
+    exit 1
+  fi
+fi
 
 if [ -z "$VERSION" ]; then
   VERSION="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
@@ -232,13 +261,17 @@ else:
     print("   [marker repair] pre-GKI device but no marker lines matched (upstream may have changed); continuing")
 PYEOF
 
-  echo "== building venv (serial, ANDROID_API_LEVEL=24, uv: $UV)"
+  echo "== building venv (concurrency $CONCURRENCY, ANDROID_API_LEVEL=24, uv: $UV)"
+  echo "   Phone builds are slow by design (serial native compiles). A single"
+  echo "   large crate can take minutes with no new log lines — that is normal,"
+  echo "   not a hang. On an interactive terminal the bar shows the current crate."
   build_cmd() {
     cd "$REL"
     export ANDROID_API_LEVEL=24
-    # Android child-process budget: fully serial native builds.
-    export UV_CONCURRENT_BUILDS=1 UV_CONCURRENT_INSTALLS=1 UV_CONCURRENT_DOWNLOADS=1
-    export CARGO_BUILD_JOBS=1 CMAKE_BUILD_PARALLEL_LEVEL=1 MAKEFLAGS=-j1
+    # Android child-process budget: serial (1) by default; --fast allows 2
+    # only with phantom monitoring off (checked above).
+    export UV_CONCURRENT_BUILDS="$CONCURRENCY" UV_CONCURRENT_INSTALLS="$CONCURRENCY" UV_CONCURRENT_DOWNLOADS="$CONCURRENCY"
+    export CARGO_BUILD_JOBS="$CONCURRENCY" CMAKE_BUILD_PARALLEL_LEVEL="$CONCURRENCY" MAKEFLAGS="-j$CONCURRENCY"
     "$UV" sync --frozen --extra termux --python "$PY"
   }
   if [ "$TTY_PROGRESS" = 1 ]; then

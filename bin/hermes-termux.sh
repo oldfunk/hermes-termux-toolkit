@@ -6,6 +6,8 @@
 #   hermes-termux install [TAG]     first install / repair (same as update)
 #   hermes-termux update [TAG]      latest stable (or TAG), build + switch
 #   hermes-termux update --no-switch  build + check only
+#   hermes-termux update --fast     concurrency 2 (only with phantom
+#                                   monitoring off; see update script)
 #   hermes-termux rollback [TAG]    point current back (default: previous)
 #   hermes-termux doctor [--fix]    graded self-check
 #   hermes-termux status            current/newest/list versions at a glance
@@ -36,6 +38,7 @@ Usage:
   hermes-termux install [TAG]        First install (same engine as update)
   hermes-termux update [TAG]         Update to latest stable (or TAG)
   hermes-termux update --no-switch   Build + self-check only, no switch
+  hermes-termux update --fast        Concurrency 2 (needs phantom monitoring off)
   hermes-termux rollback [TAG]       Roll back (default: previous release)
   hermes-termux doctor [--fix]       Graded self-check (+ apply remedies)
   hermes-termux status               Show current / available / newest
