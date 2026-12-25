@@ -18,7 +18,7 @@
 还顺手修了三个不修就会翻车的坑（详见脚本注释）：
 
 1. **pipefail 误报**：`hermes --version \| head` 在 `set -o pipefail` 下因 BrokenPipe 误报 `EXIT:1`，让用户以为升级失败。改为先落文件再打印。
-2. **预 GKI 设备 marker 穿透**：Android 12 等老内核（无 `-android` 字样）的 `platform_release` 里没有 `android`，上游 `'android' not in platform_release` 的门控被穿透，uv 会去解析 manylinux 的 `nemo-relay`/`quickjs-ng` wheel，装到 Bionic 上必然失败。脚本检测后给 marker 加 `sys_platform != 'android'`，与上游意图（#76469）一致；GKI 设备和非 Android 平台为 no-op。
+2. **预 GKI 设备 marker 穿透**：老内核（无 `-android` 字样的预 GKI 内核，例如 Android 12 上的 4.x 内核）的 `platform_release` 里没有 `android`，上游 `'android' not in platform_release` 的门控被穿透，uv 会去解析 manylinux 的 `nemo-relay`/`quickjs-ng` wheel，装到 Bionic 上必然失败。脚本检测后给 marker 加 `sys_platform != 'android'`，与上游意图一致；GKI 设备和非 Android 平台为 no-op。
 3. **下载完整性**：手机 Wi-Fi 慢且易断——可续传下载（`curl -C -`，重试 5 次）+ gzip 完整性校验 + tarball 顶层目录核对；校验锚点绑官方仓库，任何截断都会被拦下而不是带病解压。
 
 ## 快速开始（一行装好，其余全是一条命令）
@@ -31,11 +31,11 @@ curl -fsSL https://raw.githubusercontent.com/oldfunk/hermes-termux-toolkit/main/
 
 ```bash
 hermes-termux install            # 首次安装（= 更新同一引擎）
-hermes-termux update             # 更新到最新稳定版；hermes-termux update v1.1.1 指定版本
+hermes-termux update             # 更新到最新稳定版；hermes-termux update <TAG> 指定版本（如 v1.1.1）
 hermes-termux update --no-switch # 只构建+自检，不切换
 hermes-termux doctor             # 分级自检；hermes-termux doctor --fix 顺手修配置残留
 hermes-termux status             # 看当前版本 / 已构建版本 / 上游最新
-hermes-termux rollback           # 回滚到上一个版本（或 hermes-termux rollback v1.1.0）
+hermes-termux rollback           # 回滚到上一个版本（或 hermes-termux rollback <TAG>）
 hermes gateway run --quiet       # 更新后重启网关加载新代码（先停旧 PID，不要双网关）
 ```
 
@@ -85,6 +85,10 @@ $PREFIX/bin/hermes          # wrapper: exec current/.venv/bin/python -m hermes_c
 - 切换后必须重启网关才生效；同一 `~/.hermes` 绝不能双网关。
 - 前置只需 `pkg install uv git curl`（官方源）。不需要也不应把 apt 源换成第三方镜像来“加速”——供应链完整性优先。
 
+## 给 agent 的 skill
+
+仓库附带一份轻量 skill（`skill/hermes-termux-update/SKILL.md`），内容为结论与步骤（何时用、先查状态、警告分级、双网关红线），无任何设备专属信息。Hermes 用户可把它拷到 `~/.hermes/skills/hermes-termux-update/`，之后让 agent 以它为准更新 Hermes 自身；脚本仍是执行层，skill 只管判断。
+
 ## 许可证
 
 MIT。见 [LICENSE](LICENSE)。
@@ -110,7 +114,7 @@ A lightweight toolkit to install / update Hermes Agent on Termux from the offici
 Three more traps are fixed (see script comments for details):
 
 1. **pipefail false alarm**: `hermes --version | head` under `set -o pipefail` exits 1 via BrokenPipe even on success, making users believe the upgrade failed. Capture to a file first, then print.
-2. **Pre-GKI marker slip-through**: on old kernels without `-android` in `platform_release` (e.g. Android 12), upstream's `'android' not in platform_release` gate lets the linux/aarch64 arm match, so uv resolves manylinux wheels for `nemo-relay`/`quickjs-ng` that cannot install on Bionic. The script detects this and adds a `sys_platform != 'android'` guard, matching upstream intent (#76469). No-op on GKI devices and non-Android.
+2. **Pre-GKI marker slip-through**: on old kernels without `-android` in `platform_release` (a pre-GKI kernel, e.g. a 4.x kernel on Android 12), upstream's `'android' not in platform_release` gate lets the linux/aarch64 arm match, so uv resolves manylinux wheels for `nemo-relay`/`quickjs-ng` that cannot install on Bionic. The script detects this and adds a `sys_platform != 'android'` guard, matching upstream intent. No-op on GKI devices and non-Android.
 3. **Download integrity**: phone Wi-Fi is slow and flaky — resumable download (`curl -C -`, 5 retries) + gzip integrity check + top-level directory verification. Truncation is caught instead of extracting a corrupt tree.
 
 ## Quick start (one line to install, one command per job)
@@ -123,11 +127,11 @@ That gives you a `hermes-termux` command (subcommands, like the official `hermes
 
 ```bash
 hermes-termux install            # first install (same engine as update)
-hermes-termux update             # latest stable; hermes-termux update v1.1.1 to pin
+hermes-termux update             # latest stable; hermes-termux update <TAG> to pin (e.g. v1.1.1)
 hermes-termux update --no-switch # build + check only, no switch
 hermes-termux doctor             # graded self-check; add --fix to apply remedies
 hermes-termux status             # current / built / newest upstream at a glance
-hermes-termux rollback           # previous release (or hermes-termux rollback v1.1.0)
+hermes-termux rollback           # previous release (or hermes-termux rollback <TAG>)
 hermes gateway run --quiet       # restart gateway to load new code (stop old PID first)
 ```
 
@@ -176,6 +180,10 @@ $PREFIX/bin/hermes          # wrapper: exec current/.venv/bin/python -m hermes_c
 - `nemo_relay` `ModuleNotFoundError`: inevitable on Termux; relay no-ops automatically. See doctor.
 - Restart the gateway after switching; never run two gateways against the same `~/.hermes`.
 - Prerequisites are just `pkg install uv git curl` from the official repos. Don't point apt at third-party mirrors to "speed things up" — supply-chain integrity first.
+
+## Skill for agents
+
+The repo ships a lightweight skill (`skill/hermes-termux-update/SKILL.md`): conclusions and steps only (when to use it, check status first, warning grades, never-two-gateways rule), no device-specific facts. Hermes users can copy it to `~/.hermes/skills/hermes-termux-update/` so their agent updates Hermes itself by the book; the scripts stay the execution layer, the skill is the judgment layer.
 
 ## License
 
