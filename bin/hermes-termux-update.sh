@@ -56,7 +56,87 @@ case "$VERSION" in
 esac
 
 REL="$ROOT/releases/$VERSION"
-mkdir -p "$ROOT/releases" "$ROOT/bin"
+mkdir -p "$ROOT/releases" "$ROOT/bin" "$ROOT/logs"
+
+# --- Terminal progress UI ----------------------------------------------------
+# Builds on a phone are slow (serial native compiles can take 10+ minutes).
+# A blank terminal looks hung, so on an interactive TTY we draw a live bar:
+# download % (curl's own bar), build phase, elapsed, packages built so far,
+# and the package currently compiling. When stdout is not a TTY (redirected
+# to a log, run under automation) the bar disables itself and plain log
+# lines are emitted instead — logs stay clean either way.
+# Env: HERMES_TTY_PROGRESS=0 forces plain mode, 1 forces the bar.
+TTY_PROGRESS=0
+if [ "${HERMES_TTY_PROGRESS:-}" = "1" ]; then
+  TTY_PROGRESS=1
+elif [ "${HERMES_TTY_PROGRESS:-}" != "0" ] && [ -t 1 ]; then
+  TTY_PROGRESS=1
+fi
+BAR_WIDTH=28
+bar_spinner='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+fmt_elapsed() {
+  local s=$1
+  printf '%dm%02ds' $((s / 60)) $((s % 60))
+}
+draw_bar() {
+  # $1 label  $2 fraction 0..100 (or -1 for indeterminate)  $3 detail
+  [ "$TTY_PROGRESS" = 1 ] || return 0
+  local pct="$2" filled empty spin_idx spin
+  if [ "$pct" -lt 0 ]; then
+    spin_idx=$((SECONDS % ${#bar_spinner}))
+    spin="${bar_spinner:$spin_idx:1}"
+    printf '\r\033[K%s %s  %s' "$spin" "$1" "$3"
+  else
+    filled=$(( BAR_WIDTH * pct / 100 ))
+    empty=$(( BAR_WIDTH - filled ))
+    printf '\r\033[K%s [' "$1"
+    local i
+    for ((i=0; i<filled; i++)); do printf '█'; done
+    for ((i=0; i<empty; i++)); do printf '░'; done
+    printf '] %3d%%  %s' "$pct" "$3"
+  fi
+  printf '\033[0m'
+}
+clear_bar() {
+  [ "$TTY_PROGRESS" = 1 ] || return 0
+  printf '\r\033[K'
+}
+# Run a command with the bar animating above its (hidden) output.
+# $1 label, rest: command. On failure the hidden output is replayed to stderr.
+run_with_bar() {
+  local label="$1"; shift
+  local logf; logf="$(mktemp)"
+  "$@" >"$logf" 2>&1 &
+  local pid=$!
+  local start=$SECONDS built=0 cur="" size=""
+  local total_bytes="${BAR_TOTAL_BYTES:-0}"
+  while kill -0 "$pid" 2>/dev/null; do
+    built=$(grep -c 'Built ' "$logf" 2>/dev/null || true)
+    cur=$(grep -E 'Building |Compiling ' "$logf" 2>/dev/null | tail -1 | sed 's/^ *//' || true)
+    if [ -n "${BAR_WATCH_FILE:-}" ] && [ -f "${BAR_WATCH_FILE:-}" ]; then
+      size=$(stat -c%s "${BAR_WATCH_FILE}" 2>/dev/null || echo 0)
+    fi
+    if [ "$total_bytes" -gt 0 ] && [ -n "$size" ]; then
+      draw_bar "$label" $(( size * 100 / total_bytes )) "built $built pkgs · ${cur:-working} · $(fmt_elapsed $((SECONDS - start)))"
+    else
+      draw_bar "$label" -1 "built $built pkgs · ${cur:-working} · $(fmt_elapsed $((SECONDS - start)))"
+    fi
+    sleep 1
+  done
+  wait "$pid"; local rc=$?
+  clear_bar
+  if [ "$rc" -ne 0 ]; then
+    echo "error: $label failed (exit $rc); full output:" >&2
+    cat "$logf" >&2
+    rm -f "$logf"
+    return "$rc"
+  fi
+  # Success: keep the built-lines visible in the log for later inspection.
+  grep -E 'Built |Downloading|Downloaded' "$logf" 2>/dev/null | tail -30 || true
+  echo "   $label done in $(fmt_elapsed $((SECONDS - start)))"
+  rm -f "$logf"
+  return 0
+}
 
 # --- Pitfall 3 fix: integrity-checked, resumable download -------------------
 # Anchor: fetch the release commit SHA from the API and bind the tarball to
@@ -68,7 +148,13 @@ download_tarball() {
   local tmp="$out.part"
   echo "== downloading $tag (resumable)"
   for attempt in 1 2 3 4 5; do
-    if curl -fsSL -C - "$url" -o "$tmp" 2>>"$ROOT/logs/download.log"; then
+    if [ "$TTY_PROGRESS" = 1 ]; then
+      # Interactive: curl's own meter shows real % / speed / ETA. `-f` still
+      # required so a 404 fails (and retries) instead of saving an error page.
+      if curl -#f -C - "$url" -o "$tmp" 2>>"$ROOT/logs/download.log"; then
+        break
+      fi
+    elif curl -fsSL -C - "$url" -o "$tmp" 2>>"$ROOT/logs/download.log"; then
       break
     fi
     echo "   download attempt $attempt failed; resuming in 5s..." >&2
@@ -99,7 +185,12 @@ if [ ! -x "$REL/.venv/bin/hermes" ]; then
   if [ ! -f "$REL/pyproject.toml" ]; then
     TARBALL="$ROOT/releases/$VERSION.tar.gz"
     [ -f "$TARBALL" ] || download_tarball "$VERSION" "$TARBALL"
+  echo "== extracting tarball"
+  if [ "$TTY_PROGRESS" = 1 ]; then
+    run_with_bar "Extracting $VERSION" tar -xzf "$TARBALL" -C "$REL" --strip-components=1
+  else
     tar -xzf "$TARBALL" -C "$REL" --strip-components=1
+  fi
     [ "$KEEP_TARBALL" = 1 ] || rm -f "$TARBALL"
   fi
 
@@ -142,14 +233,19 @@ else:
 PYEOF
 
   echo "== building venv (serial, ANDROID_API_LEVEL=24, uv: $UV)"
-  (
+  build_cmd() {
     cd "$REL"
     export ANDROID_API_LEVEL=24
     # Android child-process budget: fully serial native builds.
     export UV_CONCURRENT_BUILDS=1 UV_CONCURRENT_INSTALLS=1 UV_CONCURRENT_DOWNLOADS=1
     export CARGO_BUILD_JOBS=1 CMAKE_BUILD_PARALLEL_LEVEL=1 MAKEFLAGS=-j1
     "$UV" sync --frozen --extra termux --python "$PY"
-  )
+  }
+  if [ "$TTY_PROGRESS" = 1 ]; then
+    run_with_bar "Building $VERSION" build_cmd
+  else
+    build_cmd
+  fi
 fi
 
 echo "== checking $VERSION"
