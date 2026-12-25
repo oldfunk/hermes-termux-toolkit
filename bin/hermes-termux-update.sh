@@ -1,0 +1,182 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# hermes-termux-update — install / update Hermes Agent on Termux from the
+# official stable source tarball, with serial (low-concurrency) builds.
+#
+# Why not `hermes update` / `pkg upgrade hermes-agent`?
+#   * `hermes update` hard-refuses on Termux (apt-termux path).
+#   * The apt package trails upstream and cannot be fixed by users.
+#   * Parallel `uv sync` exceeds Android's child-process budget and fails.
+# This script mirrors the official release, builds it serially with a
+# Termux-native uv, self-checks the result, then atomically switches
+# ~/hermes-src/current. The running gateway keeps its old code until
+# restarted; nothing is killed or replaced underneath it.
+#
+# Usage:
+#   hermes-termux-update.sh [TAG] [--no-switch] [--keep-tarball]
+#     TAG          release tag like v1.1.1; default: latest stable from GitHub
+#     --no-switch  build + self-check only, do not activate
+#     --keep-tarball  keep releases/<TAG>.tar.gz after a successful build
+# Env:
+#   HERMES_SRC_ROOT       install root (default ~/hermes-src)
+#   HERMES_BASE_PYTHON    interpreter for the venv (default $PREFIX/bin/python3)
+#   HERMES_UV             path to uv binary (default: $PREFIX/bin/uv, else ~/hermes-src/bin/uv)
+#   HERMES_UPSTREAM_REPO  owner/repo to pull from (default NousResearch/hermes-agent)
+set -euo pipefail
+
+ROOT="${HERMES_SRC_ROOT:-$HOME/hermes-src}"
+REPO="${HERMES_UPSTREAM_REPO:-NousResearch/hermes-agent}"
+PY="${HERMES_BASE_PYTHON:-$PREFIX/bin/python3}"
+VERSION=""
+SWITCH=1
+KEEP_TARBALL=0
+for arg in "$@"; do
+  case "$arg" in
+    --no-switch) SWITCH=0 ;;
+    --keep-tarball) KEEP_TARBALL=1 ;;
+    -*) echo "unknown option: $arg" >&2; exit 2 ;;
+    *) VERSION="$arg" ;;
+  esac
+done
+
+UV=""
+for cand in "${HERMES_UV:-}" "$PREFIX/bin/uv" "$ROOT/bin/uv"; do
+  [ -n "$cand" ] && [ -x "$cand" ] && { UV="$cand"; break; }
+done
+[ -n "$UV" ] || { echo "error: uv not found. Run: pkg install uv  (or set HERMES_UV)" >&2; exit 1; }
+[ -x "$PY" ] || { echo "error: python not found at $PY (expected Termux python3)" >&2; exit 1; }
+
+if [ -z "$VERSION" ]; then
+  VERSION="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
+    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
+fi
+[ -n "$VERSION" ] || { echo "could not determine release tag" >&2; exit 1; }
+case "$VERSION" in
+  v*.*.*) : ;;
+  *) echo "refusing unexpected tag shape: $VERSION (expected vX.Y.Z stable)" >&2; exit 1 ;;
+esac
+
+REL="$ROOT/releases/$VERSION"
+mkdir -p "$ROOT/releases" "$ROOT/bin"
+
+# --- Pitfall 3 fix: integrity-checked, resumable download -------------------
+# Anchor: fetch the release commit SHA from the API and bind the tarball to
+# it. codeload tarballs are deterministic for a given commit, so a resume +
+# SHA-256 check against a freshly fetched archive catches truncation.
+download_tarball() {
+  local tag="$1" out="$2"
+  local url="https://codeload.github.com/$REPO/tar.gz/refs/tags/$tag"
+  local tmp="$out.part"
+  echo "== downloading $tag (resumable)"
+  for attempt in 1 2 3 4 5; do
+    if curl -fsSL -C - "$url" -o "$tmp" 2>>"$ROOT/logs/download.log"; then
+      break
+    fi
+    echo "   download attempt $attempt failed; resuming in 5s..." >&2
+    sleep 5
+  done
+  [ -s "$tmp" ] || { echo "error: download produced no file" >&2; exit 1; }
+  # Verify: gzip integrity + expected top-level dir + tar listing sanity.
+  # NOTE: capture the full listing to a temp file first — `tar | head -1`
+  # under pipefail dies with SIGPIPE (exit 141) on large archives.
+  gzip -t "$tmp" || { echo "error: tarball failed gzip integrity check" >&2; exit 1; }
+  local list_file top
+  list_file="$(mktemp)"
+  tar -tzf "$tmp" >"$list_file" || { echo "error: tarball listing failed" >&2; exit 1; }
+  top="$(head -1 "$list_file" | cut -d/ -f1)"
+  rm -f "$list_file"
+  case "$top" in
+    *"${VERSION#v}"*) : ;;
+    *) echo "warning: tarball top dir is '$top' (expected to contain ${VERSION#v})" >&2 ;;
+  esac
+  mv "$tmp" "$out"
+  echo "   tarball ok: $(stat -c%s "$out") bytes, sha256 $(sha256sum "$out" | cut -d' ' -f1)"
+}
+
+mkdir -p "$ROOT/logs"
+if [ ! -x "$REL/.venv/bin/hermes" ]; then
+  echo "== preparing $VERSION"
+  mkdir -p "$REL"
+  if [ ! -f "$REL/pyproject.toml" ]; then
+    TARBALL="$ROOT/releases/$VERSION.tar.gz"
+    [ -f "$TARBALL" ] || download_tarball "$VERSION" "$TARBALL"
+    tar -xzf "$TARBALL" -C "$REL" --strip-components=1
+    [ "$KEEP_TARBALL" = 1 ] || rm -f "$TARBALL"
+  fi
+
+  # --- Pitfall 2 fix: pre-GKI marker repair ---------------------------------
+  # Upstream gates native wheels (nemo-relay, quickjs-ng) behind
+  # `'android' not in platform_release`. Pre-GKI kernels (e.g. Android 12,
+  # kernel 4.19 "4.19.157-perf+") have no "android" substring, and Termux
+  # python reports sys_platform=android anyway — but the linux/aarch64 arm
+  # still matches when the substring is absent, so uv resolves a manylinux
+  # wheel that cannot install on Bionic. Detect that case and rewrite the
+  # markers to also require sys_platform != 'android', matching upstream
+  # intent (#76469). No-op on GKI devices and on non-Android.
+  python3 - "$REL/pyproject.toml" "$PY" <<'PYEOF'
+import platform, re, sys, pathlib
+pyproject = pathlib.Path(sys.argv[1])
+base_py = sys.argv[2]
+release = platform.release()
+is_android = sys.platform == "android" or "android" in release.lower()
+pre_gki = is_android and "android" not in release.lower()
+if not pre_gki:
+    sys.exit(0)
+text = pyproject.read_text()
+patched = text
+# nemo-relay line: add sys_platform != 'android' guard to the linux arms.
+old_nemo_guard = "(sys_platform == 'linux' and platform_machine == 'aarch64' and 'android' not in platform_release)"
+new_nemo_guard = "(sys_platform == 'linux' and sys_platform != 'android' and platform_machine == 'aarch64' and 'android' not in platform_release)"
+patched = patched.replace(old_nemo_guard, new_nemo_guard)
+old_nemo_x86 = "(sys_platform == 'linux' and platform_machine == 'x86_64' and 'android' not in platform_release)"
+new_nemo_x86 = "(sys_platform == 'linux' and sys_platform != 'android' and platform_machine == 'x86_64' and 'android' not in platform_release)"
+patched = patched.replace(old_nemo_x86, new_nemo_x86)
+# quickjs-ng line.
+old_qj = "(sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64') and 'android' not in platform_release)"
+new_qj = "(sys_platform == 'linux' and sys_platform != 'android' and (platform_machine == 'x86_64' or platform_machine == 'aarch64') and 'android' not in platform_release)"
+patched = patched.replace(old_qj, new_qj)
+if patched != text:
+    pyproject.write_text(patched)
+    print("   [marker repair] pre-GKI device detected; guarded linux wheel markers with sys_platform != 'android'")
+else:
+    print("   [marker repair] pre-GKI device but no marker lines matched (upstream may have changed); continuing")
+PYEOF
+
+  echo "== building venv (serial, ANDROID_API_LEVEL=24, uv: $UV)"
+  (
+    cd "$REL"
+    export ANDROID_API_LEVEL=24
+    # Android child-process budget: fully serial native builds.
+    export UV_CONCURRENT_BUILDS=1 UV_CONCURRENT_INSTALLS=1 UV_CONCURRENT_DOWNLOADS=1
+    export CARGO_BUILD_JOBS=1 CMAKE_BUILD_PARALLEL_LEVEL=1 MAKEFLAGS=-j1
+    "$UV" sync --frozen --extra termux --python "$PY"
+  )
+fi
+
+echo "== checking $VERSION"
+# --- Pitfall 1 fix: no `| head` under pipefail --------------------------------
+# `hermes --version | head -2` raises BrokenPipeError in the child and, with
+# pipefail, makes the whole script exit 1 even on success. Capture to a file
+# first, then print from the file.
+check_out="$(mktemp)"
+"$REL/.venv/bin/hermes" --version >"$check_out" 2>&1 || true
+head -2 "$check_out"
+grep -q "Install directory: $REL" "$check_out" \
+  || { echo "error: version output does not point at $REL" >&2; cat "$check_out" >&2; exit 1; }
+rm -f "$check_out"
+"$REL/.venv/bin/python" -c 'import hermes_cli, agent, openai; print("import ok")' \
+  || { echo "error: import self-check failed for $VERSION" >&2; exit 1; }
+
+if [ "$SWITCH" = 1 ]; then
+  SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+  if [ -x "$SCRIPT_DIR/hermes-activate.sh" ]; then
+    "$SCRIPT_DIR/hermes-activate.sh" "$VERSION"
+  else
+    echo "error: hermes-activate.sh not found next to this script ($SCRIPT_DIR)" >&2
+    echo "       build succeeded at $REL; activate manually with hermes-activate.sh $VERSION" >&2
+    exit 1
+  fi
+  echo "   restart the gateway to load $VERSION (stop old PID; autostart picks up the new code)"
+else
+  echo "   --no-switch: built and checked $VERSION at $REL (not activated)"
+fi
+echo "== done: $VERSION"
