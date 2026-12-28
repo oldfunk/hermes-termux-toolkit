@@ -37,8 +37,9 @@ hermes-termux update --fast      # 并发 2（仅当系统关闭子进程监控�
 hermes-termux doctor             # 分级自检；hermes-termux doctor --fix 顺手修配置残留
 hermes-termux status             # 看当前版本 / 已构建版本 / 上游最新
 hermes-termux rollback           # 回滚到上一个版本（或 hermes-termux rollback <TAG>）
-hermes gateway run --quiet       # 更新后重启网关加载新代码（先停旧 PID，不要双网关）
+hermes-termux restart-gateway    # 按版本感知安全重启网关（走 hermes gateway restart --detach）
 ```
+切换后网关仍跑旧代码，用 `hermes-termux restart-gateway` 加载新版本；它先关掉按需网关的空闲自退（`gateway.unmanaged_idle_exit_seconds=0`），再交给 Hermes 自己的 CLI 完成替换，不要在 Hermes 对话会话里手杀旧 PID。`hermes-termux status` 会显示网关**实际加载**的版本（`status`/`doctor` 读 `/proc/<pid>/maps`，不轻信 argv）。
 
 手动方式（不用一行脚本）：`pkg install -y uv git curl clang rust build-essential pkg-config libjpeg-turbo libtiff libwebp libheif` → `git clone https://github.com/oldfunk/hermes-termux-toolkit.git` → `ln -sf ~/hermes-termux-toolkit/bin/hermes-termux.sh $PREFIX/bin/hermes-termux` → `hermes-termux install`。底层脚本 `bin/hermes-termux-update.sh` 等仍可直接调用。前置缺任何一个都会在构建中途以“找不到头文件/编译器”的形式失败——一行脚本已自动检查并补齐这一整套。
 
@@ -138,8 +139,9 @@ hermes-termux update --fast      # concurrency 2 (only if system monitoring is o
 hermes-termux doctor             # graded self-check; add --fix to apply remedies
 hermes-termux status             # current / built / newest upstream at a glance
 hermes-termux rollback           # previous release (or hermes-termux rollback <TAG>)
-hermes gateway run --quiet       # restart gateway to load new code (stop old PID first)
+hermes-termux restart-gateway    # version-aware restart via `hermes gateway restart --detach`
 ```
+After switching, the running gateway still has the old code loaded. Use `hermes-termux restart-gateway`: it disables on-demand idle retirement (`gateway.unmanaged_idle_exit_seconds=0`) and delegates the replacement to Hermes' own CLI. Never hand-kill the old PID from inside a Hermes chat session — its owner-death `process_supervisor.sh` reaps the agent's tool processes. `status` and `doctor` verify the *loaded* release from `/proc/<pid>/maps`, not from argv.
 
 Manual route (no one-liner): `pkg install -y uv git curl clang rust build-essential pkg-config libjpeg-turbo libtiff libwebp libheif` → `git clone https://github.com/oldfunk/hermes-termux-toolkit.git` → `ln -sf ~/hermes-termux-toolkit/bin/hermes-termux.sh $PREFIX/bin/hermes-termux` → `hermes-termux install`. The scripts in `bin/` remain directly callable. Missing any prerequisite fails mid-build (no compiler / missing headers) — the one-liner checks and installs the full set.
 
@@ -178,15 +180,15 @@ $PREFIX/bin/hermes          # wrapper: exec current/.venv/bin/python -m hermes_c
 |---|---|---|
 | `[OK]` | Healthy | Gateway running, 9120 returns 302, config clean |
 | `[EXPECTED]` | Inherent to a source deploy — **not a fault**; don't reinstall to chase it | `vunknown`, `install out of sync` (system tools on PATH, just not in Hermes' pm store), missing `nemo_relay` (no Bionic wheel; upstream marker excludes Android on purpose; relay no-ops) |
-| `[FIXABLE]` | Config residue with a one-line `hermes config` remedy; `--fix` applies it | `hooks_auto_accept` in the wrong nesting (warns as an unknown hook event), Athena platform-plugin nag (warns at startup when `.env` has both HF_TOKEN and GITHUB_TOKEN; silence via `plugins.disabled`, don't install it) |
-| `[WARN]` | Worth a look, non-blocking | Gateway down, cmdline not pointing at `current`, 9120 silent |
+| `[FIXABLE]` | Config residue with a one-line `hermes config` remedy; `--fix` applies it | `hooks_auto_accept` in the wrong nesting (warns as an unknown hook event), Athena platform-plugin nag (warns at startup when `.env` has both HF_TOKEN and GITHUB_TOKEN; silence via `plugins.disabled`, don't install it), on-demand `--idle-exit` retirement (disable via `gateway.unmanaged_idle_exit_seconds: 0`) |
+| `[WARN]` | Worth a look, non-blocking | Gateway down, **loaded** release stale vs `current`, two gateways, 9120 silent |
 
 ## Known behaviors
 
 - `hermes --version` shows `vunknown` / `Install method: unknown`: normal for a source deploy (no install stamp); the release directory name is the version.
 - CLI runs may still print `install out of sync (ffmpeg/npm/ripgrep)`: they resolve via the system PATH (usually newer `pkg` builds) and are simply unregistered in Hermes' pm store. Do **not** run `hermes pm install` to silence it — that duplicates the toolchain.
 - `nemo_relay` `ModuleNotFoundError`: inevitable on Termux; relay no-ops automatically. See doctor.
-- Restart the gateway after switching; never run two gateways against the same `~/.hermes`.
+- Restart the gateway after switching with `hermes-termux restart-gateway`; never run two gateways against the same `~/.hermes`.
 - Prerequisites (official repos): `uv git curl clang rust build-essential pkg-config libjpeg-turbo libtiff libwebp libheif` (the one-liner installs the full set). Don't point apt at third-party mirrors to "speed things up" — supply-chain integrity first.
 - **Slow phone builds are normal**: cold serial builds take tens of minutes at least, longer on old devices; a single crate may compile for minutes with a static log. Judge by the progress bar / live process, not by log growth.
 - Concurrency defaults to serial 1; `--fast` (2) is honored only with child-process monitoring off and refused with an explanation otherwise (parallel builds can be silently killed).

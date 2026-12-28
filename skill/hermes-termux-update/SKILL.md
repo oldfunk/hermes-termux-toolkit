@@ -1,7 +1,7 @@
 ---
 name: hermes-termux-update
-description: "Use when updating Hermes Agent on Termux. Official hermes update refuses on Termux and the apt package lags; use the hermes-termux toolkit (serial source build) instead. Steps, warning grades, and gateway-restart rules."
-version: 1.0.0
+description: "Use when updating Hermes Agent on Termux. Official hermes update refuses on Termux and the apt package lags; use the hermes-termux toolkit (serial source build) instead. Steps, warning grades, and version-aware gateway-restart rules."
+version: 1.1.0
 author: hermes-termux-toolkit
 license: MIT
 platforms: [android]
@@ -32,9 +32,9 @@ hermes-termux install            # first install (same engine as update)
 hermes-termux update             # latest stable; add a tag (e.g. v1.2.3) to pin
 hermes-termux update --no-switch # build + self-check only, do not switch
 hermes-termux doctor             # graded self-check (see below)
-hermes-termux status             # current / built / newest upstream
+hermes-termux status             # current / built / newest upstream / gateway loaded version
 hermes-termux rollback           # previous release (or rollback <tag>)
-hermes gateway run --quiet       # restart gateway to load new code (see rules)
+hermes-termux restart-gateway    # version-aware gateway restart (official CLI)
 ```
 
 Manual equivalent: `pkg install -y uv git curl clang rust build-essential pkg-config libjpeg-turbo libtiff libwebp libheif`, clone
@@ -46,7 +46,8 @@ only — do not point apt at third-party mirrors.
 ## Procedure (agent checklist)
 
 1. **Status first.** Run `hermes-termux status` and `hermes-termux doctor`.
-   Note the current release and whether a gateway is already running.
+   Note the current release, the gateway's *loaded* release, and whether
+   `--idle-exit` is enabled.
 2. **Back up before first switch to a new major version** (migrations are
    one-way; the old code may not read a migrated database):
    ```bash
@@ -62,18 +63,49 @@ only — do not point apt at third-party mirrors.
    Slow is certain and normal; never promise an ETA from another phone's
    numbers. Judge progress by the live build process and the toolkit's
    progress line, not by log growth alone: a single Rust crate can
-   compile for minutes with a static log tail.
+   compile for minutes with a static log tail. Non-TTY runs emit a
+   `download: X MB (+Y MB/s)` line every 30 s so a ~120 MB download is
+   not mistaken for a hang.
    Prerequisites on a fresh Termux (missing any fails mid-build):
    `uv git curl clang rust build-essential pkg-config libjpeg-turbo
    libtiff libwebp libheif` — the bootstrap installs them.
-4. **Switch + restart:** run `hermes-termux update` (or the activate step
-   the toolkit offers), then restart the gateway: stop the old gateway
-   PID, then start `hermes gateway run --quiet`. Verify with
-   `hermes-termux doctor` (9120 answering 302 to `/login` is healthy).
+4. **Switch + version-aware restart:** run `hermes-termux update` (or the
+   activate step the toolkit offers). Activation records `~/hermes-src/previous`
+   and prints the gateway's loaded-vs-current state. If a restart is needed,
+   run `hermes-termux restart-gateway` (prefer from a plain Termux shell —
+   restarting ends live chat turns). Verify with `hermes-termux status` and
+   `hermes-termux doctor`: the gateway's loaded release (from
+   `/proc/<pid>/maps`) must equal `current`, and `9120` answers 302 to `/login`.
+   See "Version-aware gateway restart" below for why the old kill recipe is wrong.
 5. **Long builds need a heartbeat.** Launch them as a tracked background
    job with completion notification (about once a minute; widen to
    ~5 minutes if the user prefers). Never leave the user watching a
    silent terminal or prompting manually to surface results.
+
+## Version-aware gateway restart (newer Hermes, v1.1.2+)
+
+The old rule "stop the old gateway PID, then start `hermes gateway run --quiet`"
+was written for older Hermes and is **wrong for newer versions**:
+
+- `$PREFIX/bin/hermes` always execs `current/.venv/bin/python`, so a daemon
+  booted before an update still shows `hermes-src/current` in `ps`/argv even
+  though it has the old release mapped in memory. Check `/proc/<pid>/maps`
+  (`releases/vX.Y.Z`) to know what code is actually loaded.
+- The gateway spawns an owner-death `process_supervisor.sh`: when the daemon
+  dies, it reaps the process groups registered to it. Killing the old PID
+  from inside a Hermes chat session therefore kills the agent's own restart
+  script (orphan recovery) and interrupts the turn. Use
+  `hermes gateway restart --detach -y`, which performs a planned stop and a
+  detached replacement without two gateways.
+- Clients that auto-start a gateway pass `--idle-exit` (default
+  `gateway.unmanaged_idle_exit_seconds: 600`); once idle, the daemon and its
+  webapp retire. Set `hermes config set gateway.unmanaged_idle_exit_seconds 0`
+  to keep it resident. The running daemon reads this key dynamically, so no
+  extra kill is needed.
+- `hermes-termux restart-gateway` handles both: it sets the config to `0`
+  (unless `--keep-idle-exit`), calls `hermes gateway restart --detach -y`,
+  then prints all gateway PIDs with their loaded releases and the webapp code.
+  `--dry-run` prints the plan without touching processes.
 
 ## Warning grades — read before "fixing" anything
 
@@ -98,8 +130,11 @@ only — do not point apt at third-party mirrors.
   - Athena platform-plugin startup nag (fires when `.env` sets both
     `HF_TOKEN` and `GITHUB_TOKEN`) — silence with
     `plugins.disabled: [athena]`; do not install that plugin on a phone.
-- `[WARN]` — look, non-blocking: gateway down, process not pointing at
-  `current`, webapp port silent.
+  - On-demand `--idle-exit` retirement — set
+    `gateway.unmanaged_idle_exit_seconds: 0` via `hermes config set`; no
+    restart needed.
+- `[WARN]` — look, non-blocking: gateway down, loaded release stale vs
+  `current`, more than one gateway, webapp port silent.
 
 Note: `--version` takes a fast path and never prints the
 `install out of sync` banner. Probe with `hermes hooks list` or doctor
@@ -114,7 +149,8 @@ instead of concluding "clean" from `--version` alone.
   silent SIGKILL (no log line, half-built tree); never default to 4-way.
   The script never changes system settings for you.
 - **Never run two gateways** against the same `~/.hermes` (same port,
-  same lock). Stop the old PID before starting the new one.
+  same lock). Let `hermes-termux restart-gateway` / Hermes' own CLI replace
+  the owner; never hand-kill the old PID from a Hermes chat session.
 - **Never overwrite the apt-owned tree** if Hermes was installed from the
   package and is running from there; build side-by-side under
   `~/hermes-src/releases/<tag>` and switch `current` last.
@@ -131,8 +167,10 @@ instead of concluding "clean" from `--version` alone.
   slip through upstream's native-wheel markers. The toolkit detects this
   and guards the markers before building; if you build by hand, add
   `sys_platform != 'android'` to the linux wheel markers first.
-- Rollback is code-only. If the newer release migrated the database,
-  restore the pre-upgrade backup before running the old code again.
+- Rollback is code-only. `~/hermes-src/previous` records the last active
+  release so `hermes-termux rollback` picks it deterministically; if the
+  newer release migrated the database, restore the pre-upgrade backup
+  before running the old code again.
 - Restarting the gateway on a phone hosting the user's live Hermes is
   the user's call: explain the plan, then act only with their go-ahead.
 
@@ -142,6 +180,7 @@ instead of concluding "clean" from `--version` alone.
 ~/hermes-src/
 ├── releases/<tag>/      # one source tree + .venv per version
 ├── current -> releases/<tag>
+├── previous             # last active tag, for deterministic rollback
 └── logs/
 $PREFIX/bin/hermes       # wrapper: exec current/.venv/bin/python -m hermes_cli.main "$@"
 ~/.hermes/               # user data, untouched by the toolkit

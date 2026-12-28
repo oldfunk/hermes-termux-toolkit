@@ -1,0 +1,77 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# hermes-restart-gateway — version-aware gateway restart via Hermes' own CLI.
+#
+# Why not `kill <old pid>; hermes gateway run --quiet` (the old recipe)?
+# On newer Hermes (v1.1.2+) the gateway spawns an owner-death
+# `process_supervisor.sh` that reaps registered tool process groups when the
+# daemon exits. Killing the old gateway from inside a Hermes chat session
+# therefore kills the agent's own restart script (orphan recovery) and
+# interrupts the turn. `hermes gateway restart --detach -y` does a planned
+# stop plus a detached replacement without running two gateways.
+#
+# Also disables `--idle-exit` retirement via config first: clients that
+# auto-start a gateway pass `--idle-exit` (600 s idle -> daemon and webapp
+# exit), and `gateway.unmanaged_idle_exit_seconds: 0` is read dynamically by
+# the running daemon, so no extra kill is needed.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=hermes-gw-lib.sh
+source "$SCRIPT_DIR/hermes-gw-lib.sh"
+
+DRY=0
+KEEP_IDLE=0
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) DRY=1 ;;
+    --keep-idle-exit) KEEP_IDLE=1 ;;
+    -h|--help)
+      echo "Usage: hermes-restart-gateway.sh [--dry-run] [--keep-idle-exit]"
+      exit 0 ;;
+    *) echo "unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+
+cur="$(gw_current_tag)"
+echo "current: ${cur:-unknown}"
+echo "gateway before:"
+for p in $(gw_pids); do
+  rel="$(gw_release "$p")"
+  [ -n "$rel" ] || rel="unknown"
+  flag="$(gw_idle_exit "$p")"
+  [ "$flag" = yes ] && flag=" [--idle-exit]" || flag=""
+  echo "  PID $p: loaded $rel$flag"
+done
+
+idle_sec="$(gw_idle_exit_seconds)"
+if [ "$KEEP_IDLE" = 0 ] && [ "$idle_sec" != "0" ] && [ "$idle_sec" != "0.0" ]; then
+  echo "disabling on-demand idle exit (was ${idle_sec}s): hermes config set gateway.unmanaged_idle_exit_seconds 0"
+  [ "$DRY" = 1 ] || hermes config set gateway.unmanaged_idle_exit_seconds 0 >/dev/null
+fi
+
+if [ "$DRY" = 1 ]; then
+  echo "[dry-run] would run: hermes gateway restart --detach -y"
+  exit 0
+fi
+
+echo "restarting via: hermes gateway restart --detach -y"
+hermes gateway restart --detach -y
+sleep 3
+echo "gateway after:"
+pids="$(gw_pids)"
+if [ -z "$pids" ]; then
+  echo "  [WARN] no gateway running (start with: hermes gateway run --quiet)"
+else
+  for p in $pids; do
+    rel="$(gw_release "$p")"
+    [ -n "$rel" ] || rel="unknown"
+    mark=""
+    [ -n "$cur" ] && [ "$rel" = "$cur" ] && mark=" (matches current)"
+    echo "  PID $p: loaded $rel$mark"
+  done
+fi
+code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:9120/ 2>/dev/null || true)"
+[ -n "$code" ] || code=000
+case "$code" in
+  200|302) echo "webapp http://127.0.0.1:9120 -> $code (healthy; 302 to /login expected)" ;;
+  *) echo "webapp http://127.0.0.1:9120 -> $code (check webapp.enabled or startup; not a gateway-code problem)" ;;
+esac

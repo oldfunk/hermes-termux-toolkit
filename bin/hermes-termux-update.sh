@@ -171,6 +171,28 @@ run_with_bar() {
 # Anchor: fetch the release commit SHA from the API and bind the tarball to
 # it. codeload tarballs are deterministic for a given commit, so a resume +
 # SHA-256 check against a freshly fetched archive catches truncation.
+# Non-TTY (background / redirected log) progress: plain curl is silent for
+# the entire ~120 MB download, which looks like a hang in an automated run.
+# Emit one size/rate line every 30s; retry resumption stays intact.
+curl_plain_progress() {
+  local url="$1" tmp="$2" log="$3"
+  local start=$SECONDS prev=0 prev_t=0 size now rate
+  curl -fsSL -C - "$url" -o "$tmp" 2>>"$log" &
+  local pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 30
+    kill -0 "$pid" 2>/dev/null || break
+    size="$(stat -c%s "$tmp" 2>/dev/null || echo 0)"
+    now=$((SECONDS - start))
+    rate="$(awk -v d="$((size - prev))" -v t="$((now - prev_t))" \
+      'BEGIN { printf "%.2f", (t > 0) ? (d / t / 1048576) : 0 }' 2>/dev/null || echo 0)"
+    echo "   download: $(awk -v b="$size" 'BEGIN { printf "%.1f MB", (b / 1048576) }')  (+${rate} MB/s, $(fmt_elapsed "$now"))"
+    prev="$size"
+    prev_t="$now"
+  done
+  if wait "$pid"; then return 0; else return $?; fi
+}
+
 download_tarball() {
   local tag="$1" out="$2"
   local url="https://codeload.github.com/$REPO/tar.gz/refs/tags/$tag"
@@ -183,7 +205,7 @@ download_tarball() {
       if curl -#f -C - "$url" -o "$tmp" 2>>"$ROOT/logs/download.log"; then
         break
       fi
-    elif curl -fsSL -C - "$url" -o "$tmp" 2>>"$ROOT/logs/download.log"; then
+    elif curl_plain_progress "$url" "$tmp" "$ROOT/logs/download.log"; then
       break
     fi
     echo "   download attempt $attempt failed; resuming in 5s..." >&2
@@ -304,7 +326,9 @@ if [ "$SWITCH" = 1 ]; then
     echo "       build succeeded at $REL; activate manually with hermes-activate.sh $VERSION" >&2
     exit 1
   fi
-  echo "   restart the gateway to load $VERSION (stop old PID; autostart picks up the new code)"
+  echo "   gateway restart: hermes-termux restart-gateway (uses Hermes' own CLI;"
+  echo "                    do not kill the old PID from a Hermes chat session)"
+  echo "   (gateway loaded-vs-current details printed by hermes-activate.sh above)"
 else
   echo "   --no-switch: built and checked $VERSION at $REL (not activated)"
 fi

@@ -20,6 +20,8 @@ REL="$ROOT/releases/$TARGET"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 "$SCRIPT_DIR/hermes-activate.sh" "$TARGET"
+prev="$(cat "${HERMES_SRC_ROOT:-$HOME/hermes-src}/previous" 2>/dev/null || true)"
+[ -z "$prev" ] || echo "previous pointer now: $prev (hermes-termux rollback)"
 echo "reminder: DB migrations are one-way. If the rolled-back-from release"
 echo "migrated ~/.hermes, restore ~/hermes-backups/hermes-home-pre-*.tar.gz"
 echo "before restarting the gateway on the old code."

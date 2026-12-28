@@ -137,17 +137,57 @@ athena_check() {
 }
 athena_check
 
-# --- 6. running gateway matches current ---------------------------------------
-gw_pid="$(pgrep -f 'hermes_cli.main.*gateway [r]un' 2>/dev/null | head -1 || true)"
-if [ -n "$gw_pid" ]; then
-  cmd="$(tr '\0' ' ' < "/proc/$gw_pid/cmdline" 2>/dev/null || true)"
-  case "$cmd" in
-    *hermes-src/current*) ok "gateway PID $gw_pid running from current ($(basename "$(readlink "$CURRENT" 2>/dev/null || echo '?')"))" ;;
-    *) warn "gateway PID $gw_pid cmdline does not reference hermes-src/current — may still run old code; restart to load the activated release" ;;
-  esac
-else
+# --- 6. running gateway matches the *loaded* release in current ----------------
+# argv always says `hermes-src/current` (the wrapper path), so checking the
+# cmdline alone cannot detect a daemon that booted before `current` switched.
+# /proc/<pid>/maps shows the release directory actually mapped into memory.
+# shellcheck source=hermes-gw-lib.sh
+source "$(cd "$(dirname "$0")" && pwd)/hermes-gw-lib.sh"
+cur_tag="$(gw_current_tag)"
+pids="$(gw_pids)"
+if [ -z "$pids" ]; then
   warn "no gateway running (start with: hermes gateway run --quiet)"
+else
+  n=0
+  for gw_pid in $pids; do
+    n=$((n + 1))
+    rel="$(gw_release "$gw_pid")"
+    cmd="$(gw_cmdline "$gw_pid")"
+    flag="$(gw_idle_exit "$gw_pid")"
+    [ "$flag" = yes ] && flag=" [--idle-exit]" || flag=""
+    if [ -z "$rel" ]; then
+      warn "gateway PID $gw_pid: cannot verify loaded release from /proc/$gw_pid/maps$flag; restart with: hermes-termux restart-gateway"
+    elif [ "$rel" = "$cur_tag" ]; then
+      case "$cmd" in
+        *hermes-src/current*) ok "gateway PID $gw_pid running $rel from current$flag" ;;
+        *) warn "gateway PID $gw_pid loaded $rel (= current) but cmdline does not reference hermes-src/current; verify with hermes-termux status" ;;
+      esac
+    else
+      warn "gateway PID $gw_pid loaded $rel while current is $cur_tag — stale code; restart with: hermes-termux restart-gateway$flag"
+    fi
+  done
+  [ "$n" -le 1 ] || warn "$n gateway processes running — never run two gateways against the same ~/.hermes"
 fi
+
+# --- 6b. on-demand idle-exit retirement --------------------------------------
+# Newer Hermes clients auto-start gateways with `--idle-exit` (default 600 s);
+# when idle, the daemon and its webapp retire. `unmanaged_idle_exit_seconds: 0`
+# is read dynamically by the running daemon, so setting it needs no restart.
+idle_sec="$(gw_idle_exit_seconds)"
+case "$idle_sec" in
+  0|0.0)
+    ok "on-demand idle-exit retirement disabled (gateway stays resident)" ;;
+  *)
+    if [ -n "$pids" ] && gw_pids | while read -r p; do [ "$(gw_idle_exit "$p")" = yes ] && exit 0; exit 1; done; then
+      fixable "an on-demand (--idle-exit) gateway will self-retire after ${idle_sec}s, taking the webapp with it. Remedy: hermes config set gateway.unmanaged_idle_exit_seconds 0"
+      if [ "$FIX" = 1 ]; then
+        hermes config set gateway.unmanaged_idle_exit_seconds 0 >/dev/null 2>&1 || true
+        say "           applied remedy; verify with: hermes config get gateway.unmanaged_idle_exit_seconds"
+      fi
+    else
+      ok "idle-exit retirement ${idle_sec}s (no --idle-exit gateway running)"
+    fi ;;
+esac
 
 # --- 7. webapp port (informational) -------------------------------------------
 if curl -s -o /dev/null --max-time 5 http://127.0.0.1:9120/ 2>/dev/null; then

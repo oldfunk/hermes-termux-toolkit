@@ -59,4 +59,4 @@ echo "== starting: hermes-termux install $TAG $EXTRA"
 "$PREFIX/bin/hermes-termux" install $TAG $EXTRA
 echo "== bootstrap done. Next:"
 echo "   hermes-termux doctor          # graded self-check"
-echo "   hermes gateway run --quiet    # load the new code (stop old PID first)"
+echo "   hermes-termux restart-gateway # load the new code (version-aware, official CLI)"

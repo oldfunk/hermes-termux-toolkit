@@ -9,6 +9,7 @@
 #   hermes-termux update --fast     concurrency 2 (only with phantom
 #                                   monitoring off; see update script)
 #   hermes-termux rollback [TAG]    point current back (default: previous)
+#   hermes-termux restart-gateway   version-aware gateway restart (official CLI)
 #   hermes-termux doctor [--fix]    graded self-check
 #   hermes-termux status            current/newest/list versions at a glance
 #   hermes-termux uninstall         remove the toolkit launcher (keeps code+data)
@@ -24,6 +25,8 @@ if [ -L "$0" ]; then
   SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 fi
 ROOT="${HERMES_SRC_ROOT:-$HOME/hermes-src}"
+# shellcheck source=hermes-gw-lib.sh
+source "$SCRIPT_DIR/hermes-gw-lib.sh"
 
 latest_tag() {
   curl -fsSL "https://api.github.com/repos/${HERMES_UPSTREAM_REPO:-NousResearch/hermes-agent}/releases/latest" \
@@ -40,6 +43,7 @@ Usage:
   hermes-termux update --no-switch   Build + self-check only, no switch
   hermes-termux update --fast        Concurrency 2 (needs phantom monitoring off)
   hermes-termux rollback [TAG]       Roll back (default: previous release)
+  hermes-termux restart-gateway      Version-aware restart via `hermes gateway restart`
   hermes-termux doctor [--fix]       Graded self-check (+ apply remedies)
   hermes-termux status               Show current / available / newest
   hermes-termux uninstall            Remove this launcher (downloaded source
@@ -49,6 +53,7 @@ Examples:
   hermes-termux install
   hermes-termux update
   hermes-termux update v1.1.1 --no-switch
+  hermes-termux restart-gateway --dry-run
   hermes-termux doctor --fix
 EOF
 }
@@ -64,45 +69,69 @@ case "$cmd" in
     ;;
   rollback)
     if [ "$#" -eq 0 ]; then
-      # Default: the release built just before current (by mtime).
-      prev=""
-      best=""
-      cur="$(basename "$(readlink "$ROOT/current" 2>/dev/null || echo none)")"
-      for d in "$ROOT"/releases/*/; do
-        [ -x "${d}.venv/bin/hermes" ] || continue
-        t="$(basename "$d")"
-        [ "$t" != "$cur" ] || continue
-        mt="$(stat -c %Y "$d" 2>/dev/null || echo 0)"
-        if [ -z "$best" ] || [ "$mt" -gt "$best" ]; then best="$mt"; prev="$t"; fi
-      done
-      [ -n "$prev" ] || { echo "error: no other built release to roll back to" >&2; exit 1; }
-      set -- "$prev"
+      # Prefer the explicitly recorded previous tag; fall back to mtime of
+      # built releases on installs upgraded from older toolkit versions.
+      prev="$(gw_previous_tag)"
+      if [ -n "$prev" ] && [ -x "$ROOT/releases/$prev/.venv/bin/hermes" ]; then
+        set -- "$prev"
+      else
+        best=""
+        cur="$(gw_current_tag)"
+        for d in "$ROOT"/releases/*/; do
+          [ -x "${d}.venv/bin/hermes" ] || continue
+          t="$(basename "$d")"
+          [ "$t" != "$cur" ] || continue
+          mt="$(stat -c %Y "$d" 2>/dev/null || echo 0)"
+          if [ -z "$best" ] || [ "$mt" -gt "$best" ]; then best="$mt"; prev="$t"; fi
+        done
+        [ -n "$prev" ] || { echo "error: no other built release to roll back to" >&2; exit 1; }
+        set -- "$prev"
+      fi
     fi
     exec "$SCRIPT_DIR/hermes-rollback.sh" "$@"
+    ;;
+  restart-gateway)
+    exec "$SCRIPT_DIR/hermes-restart-gateway.sh" "$@"
     ;;
   doctor)
     exec "$SCRIPT_DIR/hermes-doctor.sh" "$@"
     ;;
   status)
     echo "hermes-termux status"
+    cur="$(gw_current_tag)"
     if [ -L "$ROOT/current" ]; then
-      echo "  current: $(basename "$(readlink "$ROOT/current")")  ($ROOT/current -> $(readlink "$ROOT/current"))"
+      echo "  current: ${cur:-?}  ($ROOT/current -> $(readlink "$ROOT/current"))"
     else
       echo "  current: (none — run: hermes-termux install)"
     fi
-    cur_name="none"
-    if [ -L "$ROOT/current" ]; then cur_name="$(basename "$(readlink "$ROOT/current")")"; fi
+    prev="$(gw_previous_tag)"
+    [ -n "$prev" ] && echo "  previous: $prev  (hermes-termux rollback)"
     echo "  built releases:"
     found=0
     for d in "$ROOT"/releases/*/; do
       [ -x "${d}.venv/bin/hermes" ] || continue
       found=1
       mark=" "
-      [ "$(basename "$d")" = "$cur_name" ] && mark="*"
+      [ "$(basename "$d")" = "$cur" ] && mark="*"
       echo "   $mark $(basename "$d")"
     done
     [ "$found" = 1 ] || echo "    (none built yet)"
-    echo "  gateway: $(pgrep -f 'hermes_cli.main.*gateway [r]un' 2>/dev/null | head -1 || echo 'not running (different check: hermes-termux doctor)')"
+    echo "  gateway:"
+    pids="$(gw_pids)"
+    if [ -z "$pids" ]; then
+      echo "    none (start with: hermes gateway run --quiet)"
+    else
+      for p in $pids; do
+        rel="$(gw_release "$p")"
+        [ -n "$rel" ] || rel="loaded release unknown"
+        flag="$(gw_idle_exit "$p")"
+        [ "$flag" = yes ] && flag=" [--idle-exit]" || flag=""
+        suffix=""
+        [ -n "$cur" ] && [ "$rel" = "$cur" ] && suffix=" (matches current)"
+        echo "    PID $p: $rel$suffix$flag"
+      done
+    fi
+    echo "  idle-exit retirement: $(gw_idle_exit_seconds)s  (0 = gateway stays resident)"
     newest="$(latest_tag 2>/dev/null || true)"
     [ -n "$newest" ] && echo "  newest stable upstream: $newest" || echo "  newest stable upstream: (lookup failed — offline?)"
     ;;
