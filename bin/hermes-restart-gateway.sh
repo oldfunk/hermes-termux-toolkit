@@ -26,9 +26,13 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1; shift ;;
     --keep-idle-exit) KEEP_IDLE=1; shift ;;
-    --wake-session) WAKE_SESSION="${2:-}"; shift 2 ;;
+    --wake-session)
+      [ $# -ge 2 ] || { echo "error: --wake-session needs an ID" >&2; exit 2; }
+      WAKE_SESSION="$2"; shift 2 ;;
     --wake-session=*) WAKE_SESSION="${1#*=}"; shift ;;
-    --wake-prompt) WAKE_PROMPT="${2:-}"; shift 2 ;;
+    --wake-prompt)
+      [ $# -ge 2 ] || { echo "error: --wake-prompt needs TEXT" >&2; exit 2; }
+      WAKE_PROMPT="$2"; shift 2 ;;
     --wake-prompt=*) WAKE_PROMPT="${1#*=}"; shift ;;
     -h|--help)
       echo "Usage: hermes-restart-gateway.sh [--dry-run] [--keep-idle-exit]"
@@ -75,9 +79,38 @@ if [ "$DRY" = 1 ]; then
   exit 0
 fi
 
+before_pids="$(gw_pids | tr '\n' ' ')"
 echo "restarting via: hermes gateway restart --detach -y"
 hermes gateway restart --detach -y
-sleep 3
+
+# The CLI returns once the replacement is detached; the old process can take
+# ~15s to drain and the new one ~30s to warm up. Wait for a new PID, then for
+# the webapp to answer before reporting the result.
+wait_sec="${RESTART_WAIT:-120}"
+deadline=$((SECONDS + wait_sec))
+ready=0
+while [ "$SECONDS" -lt "$deadline" ]; do
+  old_alive=0
+  for p in $before_pids; do
+    if kill -0 "$p" 2>/dev/null; then old_alive=1; break; fi
+  done
+  pids="$(gw_pids)"
+  if [ "$old_alive" = 0 ] && [ -n "$pids" ]; then ready=1; break; fi
+  sleep 2
+done
+if [ "$ready" = 0 ]; then
+  echo "  [WARN] new gateway not confirmed within ${wait_sec}s"
+fi
+
+web_deadline=$((SECONDS + 30))
+code=000
+while [ "$SECONDS" -lt "$web_deadline" ]; do
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:9120/ 2>/dev/null || true)"
+  [ -n "$code" ] || code=000
+  case "$code" in 200|302) break ;; esac
+  sleep 1
+done
+
 echo "gateway after:"
 pids="$(gw_pids)"
 if [ -z "$pids" ]; then
@@ -91,8 +124,6 @@ else
     echo "  PID $p: loaded $rel$mark"
   done
 fi
-code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:9120/ 2>/dev/null || true)"
-[ -n "$code" ] || code=000
 case "$code" in
   200|302) echo "webapp http://127.0.0.1:9120 -> $code (healthy; 302 to /login expected)" ;;
   *) echo "webapp http://127.0.0.1:9120 -> $code (check webapp.enabled or startup; not a gateway-code problem)" ;;

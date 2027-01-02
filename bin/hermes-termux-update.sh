@@ -8,8 +8,9 @@
 #   * Parallel `uv sync` exceeds Android's child-process budget and fails.
 # This script mirrors the official release, builds it serially with a
 # Termux-native uv, self-checks the result, then atomically switches
-# ~/hermes-src/current. The running gateway keeps its old code until
-# restarted; nothing is killed or replaced underneath it.
+# ~/hermes-src/current. After a successful switch it restarts the gateway
+# (unless --no-restart-gateway) and, when HERMES_SESSION_ID is set, wakes the
+# chat session with a continuation turn. It never hand-kills the gateway.
 #
 # Usage:
 #   hermes-termux-update.sh [TAG] [--no-switch] [--keep-tarball] [--fast]
@@ -65,9 +66,11 @@ while [ $# -gt 0 ]; do
     --wake-session) WAKE_EXPLICIT=1; NO_WAKE=0; shift ;;
     --wake-session=*) WAKE_SESSION="${1#*=}"; WAKE_EXPLICIT=1; NO_WAKE=0; shift ;;
     --no-wake-session) NO_WAKE=1; shift ;;
-    --wake-prompt) WAKE_PROMPT="${2:-}"; shift 2 ;;
+    --wake-prompt)
+      [ $# -ge 2 ] || { echo "error: --wake-prompt needs TEXT" >&2; exit 2; }
+      WAKE_PROMPT="$2"; shift 2 ;;
     --wake-prompt=*) WAKE_PROMPT="${1#*=}"; shift ;;
-    -h|--help) sed -n '14,38p' "$0"; exit 0 ;;
+    -h|--help) sed -n '/^# Usage:/,/^# Env:/p' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) VERSION="$1"; shift ;;
   esac

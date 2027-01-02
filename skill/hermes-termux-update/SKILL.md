@@ -1,7 +1,7 @@
 ---
 name: hermes-termux-update
 description: "Use when updating Hermes Agent on Termux. Official hermes update refuses on Termux and the apt package lags; use the hermes-termux toolkit (serial source build) instead. Steps, warning grades, and version-aware gateway-restart rules."
-version: 1.1.0
+version: 1.2.0
 author: hermes-termux-toolkit
 license: MIT
 platforms: [android]

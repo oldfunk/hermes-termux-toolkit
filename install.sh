@@ -66,5 +66,5 @@ echo "== starting: hermes-termux install $TAG $EXTRA"
 "$PREFIX/bin/hermes-termux" install $TAG $EXTRA
 echo "== bootstrap done. Next:"
 echo "   hermes-termux doctor          # graded self-check"
-echo "   hermes-termux restart-gateway # load the new code (version-aware, official CLI)"
-echo "   hermes-termux update          # later: update + auto-restart + wake this chat"
+echo "   hermes-termux status          # current / gateway loaded release"
+echo "   (later: hermes-termux update  # update + auto-restart + wake this chat)"

@@ -38,18 +38,30 @@ EOF
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --session) SESSION="${2:-}"; shift 2 ;;
+    --session)
+      [ $# -ge 2 ] || { echo "error: --session needs an ID" >&2; exit 2; }
+      SESSION="$2"; shift 2 ;;
     --session=*) SESSION="${1#*=}"; shift ;;
-    --prompt) PROMPT="${2:-}"; shift 2 ;;
+    --prompt)
+      [ $# -ge 2 ] || { echo "error: --prompt needs TEXT" >&2; exit 2; }
+      PROMPT="$2"; shift 2 ;;
     --prompt=*) PROMPT="${1#*=}"; shift ;;
-    --old-pids) OLD_PIDS="${2:-}"; shift 2 ;;
+    --old-pids)
+      [ $# -ge 2 ] || { echo "error: --old-pids needs a quoted PID list" >&2; exit 2; }
+      OLD_PIDS="$2"; shift 2 ;;
     --old-pids=*) OLD_PIDS="${1#*=}"; shift ;;
-    --timeout) TIMEOUT="${2:-}"; shift 2 ;;
+    --timeout)
+      [ $# -ge 2 ] || { echo "error: --timeout needs SECONDS" >&2; exit 2; }
+      TIMEOUT="$2"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+case "$TIMEOUT" in
+  ''|*[!0-9]*) echo "error: --timeout must be a whole number of seconds" >&2; exit 2 ;;
+esac
 
 [ -n "$SESSION" ] || {
   echo "error: no session id (pass --session or set HERMES_SESSION_ID)" >&2
@@ -75,7 +87,8 @@ fi
 
 wait_gateway() {
   local deadline=$((SECONDS + TIMEOUT))
-  local old_alive p pids code web_deadline
+  local old_alive p pids code web_deadline last_log rels r
+  last_log=$SECONDS
   while [ "$SECONDS" -lt "$deadline" ]; do
     old_alive=0
     for p in $OLD_PIDS; do
@@ -86,16 +99,25 @@ wait_gateway() {
       # A fresh process can take a few seconds to bind its webapp; the CLI
       # itself waits for the control socket, so a silent 9120 is only a warning.
       web_deadline=$((SECONDS + 30))
+      rels=""
+      for p in $pids; do
+        r="$(gw_release "$p")"
+        rels="${rels}${rels:+ }$p:${r:-unknown}"
+      done
       while [ "$SECONDS" -lt "$web_deadline" ]; do
         code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:9120/ 2>/dev/null || true)"
         [ -n "$code" ] || code=000
         case "$code" in
-          200|302) log "gateway ready: pid(s)=$(echo "$pids" | tr '\n' ' ') webapp=$code"; return 0 ;;
+          200|302) log "gateway ready: releases=$rels webapp=$code"; return 0 ;;
         esac
         sleep 1
       done
-      log "gateway pid(s)=$(echo "$pids" | tr '\n' ' ') up, webapp 9120 not healthy (continuing; CLI will attach)"
+      log "gateway up: releases=$rels webapp 9120 not healthy (continuing; CLI will attach)"
       return 0
+    fi
+    if [ $((SECONDS - last_log)) -ge 10 ]; then
+      log "waiting: old_alive=$old_alive gateway_pids=$(echo "$pids" | tr '\n' ' ')"
+      last_log=$SECONDS
     fi
     sleep 2
   done
