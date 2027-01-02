@@ -13,12 +13,20 @@
 #
 # Usage:
 #   hermes-termux-update.sh [TAG] [--no-switch] [--keep-tarball] [--fast]
-#                          [--restart-gateway]
+#                          [--no-restart-gateway] [--no-wake-session]
+#                          [--wake-session[=ID]] [--wake-prompt TEXT] [--dry-run]
 #     TAG          release tag like v1.1.1; default: latest stable from GitHub
 #     --no-switch  build + self-check only, do not activate
-#     --restart-gateway
-#                  after a successful switch, restart the gateway with
-#                  hermes-restart-gateway.sh (ends the current chat turn)
+#     --restart-gateway / --no-restart-gateway
+#                  default: restart the gateway after a successful switch
+#                  (ends the current chat turn). --no-restart-gateway skips it.
+#     --wake-session / --no-wake-session
+#                  default: when HERMES_SESSION_ID is set, a detached helper
+#                  resumes that chat session after the restart; opt out with
+#                  --no-wake-session.
+#     --wake-prompt TEXT
+#                  continuation prompt for the wake turn (default: verify the
+#                  update and continue the interrupted task)
 #     --keep-tarball  keep releases/<TAG>.tar.gz after a successful build
 #     --fast       concurrency 2 instead of the default serial 1. Only
 #                  honored when Android's phantom-process monitoring is
@@ -39,21 +47,69 @@ VERSION=""
 SWITCH=1
 KEEP_TARBALL=0
 FAST=0
-RESTART_GATEWAY=0
-for arg in "$@"; do
-  case "$arg" in
-    --no-switch) SWITCH=0 ;;
-    --keep-tarball) KEEP_TARBALL=1 ;;
-    --fast) FAST=1 ;;
-    --restart-gateway) RESTART_GATEWAY=1 ;;
-    -*) echo "unknown option: $arg" >&2; exit 2 ;;
-    *) VERSION="$arg" ;;
+RESTART_GATEWAY=1
+RESTART_GATEWAY_EXPLICIT=0
+WAKE_SESSION="${HERMES_SESSION_ID:-}"
+WAKE_EXPLICIT=0
+NO_WAKE=0
+WAKE_PROMPT=""
+DRY_RUN=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-switch) SWITCH=0; shift ;;
+    --keep-tarball) KEEP_TARBALL=1; shift ;;
+    --fast) FAST=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --restart-gateway) RESTART_GATEWAY=1; RESTART_GATEWAY_EXPLICIT=1; shift ;;
+    --no-restart-gateway) RESTART_GATEWAY=0; RESTART_GATEWAY_EXPLICIT=1; shift ;;
+    --wake-session) WAKE_EXPLICIT=1; NO_WAKE=0; shift ;;
+    --wake-session=*) WAKE_SESSION="${1#*=}"; WAKE_EXPLICIT=1; NO_WAKE=0; shift ;;
+    --no-wake-session) NO_WAKE=1; shift ;;
+    --wake-prompt) WAKE_PROMPT="${2:-}"; shift 2 ;;
+    --wake-prompt=*) WAKE_PROMPT="${1#*=}"; shift ;;
+    -h|--help) sed -n '14,38p' "$0"; exit 0 ;;
+    -*) echo "unknown option: $1" >&2; exit 2 ;;
+    *) VERSION="$1"; shift ;;
   esac
 done
 
-if [ "$RESTART_GATEWAY" = 1 ] && [ "$SWITCH" = 0 ]; then
-  echo "error: --restart-gateway requires a switch; drop --no-switch" >&2
+if [ "$SWITCH" = 0 ]; then
+  if [ "$RESTART_GATEWAY_EXPLICIT" = 1 ] && [ "$RESTART_GATEWAY" = 1 ]; then
+    echo "error: --restart-gateway requires a switch; drop --no-switch" >&2
+    exit 2
+  fi
+  if [ "$WAKE_EXPLICIT" = 1 ]; then
+    echo "error: --wake-session requires a switch; drop --no-switch" >&2
+    exit 2
+  fi
+  RESTART_GATEWAY=0
+fi
+if [ "$RESTART_GATEWAY" = 0 ] && [ "$WAKE_EXPLICIT" = 1 ]; then
+  echo "error: --wake-session requires a gateway restart; drop --no-restart-gateway" >&2
   exit 2
+fi
+WAKE=0
+if [ "$RESTART_GATEWAY" = 1 ] && [ "$NO_WAKE" = 0 ]; then
+  if [ -n "$WAKE_SESSION" ]; then
+    WAKE=1
+  elif [ "$WAKE_EXPLICIT" = 1 ]; then
+    echo "error: --wake-session needs a session id (HERMES_SESSION_ID is unset; pass --wake-session=<id>)" >&2
+    exit 2
+  fi
+fi
+
+if [ "$DRY_RUN" = 1 ]; then
+  echo "plan:"
+  echo "  version: ${VERSION:-latest}"
+  echo "  switch: $SWITCH"
+  echo "  restart-gateway: $RESTART_GATEWAY"
+  if [ "$WAKE" = 1 ]; then
+    echo "  wake-session: 1 ($WAKE_SESSION)"
+  else
+    echo "  wake-session: 0"
+  fi
+  echo "  wake-prompt: ${WAKE_PROMPT:-<default>}"
+  exit 0
 fi
 
 UV=""
@@ -339,20 +395,27 @@ if [ "$SWITCH" = 1 ]; then
   fi
   echo "   gateway restart:"
   if [ "$RESTART_GATEWAY" = 1 ]; then
-    echo "     automatic (--restart-gateway; this ends the current chat turn)"
+    echo "     automatic (default; this ends the current chat turn)"
+    restart_args=()
+    if [ "$WAKE" = 1 ]; then
+      echo "     session wake: $WAKE_SESSION (detached; log: $ROOT/logs/wake-session.log)"
+      restart_args+=(--wake-session "$WAKE_SESSION")
+      [ -n "$WAKE_PROMPT" ] && restart_args+=(--wake-prompt "$WAKE_PROMPT")
+    elif [ "$NO_WAKE" = 1 ]; then
+      echo "     session wake: skipped (--no-wake-session)"
+    fi
     rc=0
     if command -v setsid >/dev/null 2>&1; then
-      setsid --wait "$SCRIPT_DIR/hermes-restart-gateway.sh" || rc=$?
+      setsid --wait "$SCRIPT_DIR/hermes-restart-gateway.sh" "${restart_args[@]}" || rc=$?
     else
-      "$SCRIPT_DIR/hermes-restart-gateway.sh" || rc=$?
+      "$SCRIPT_DIR/hermes-restart-gateway.sh" "${restart_args[@]}" || rc=$?
     fi
     if [ "$rc" -ne 0 ]; then
       echo "error: gateway restart failed (exit $rc); run: hermes-termux restart-gateway" >&2
       exit "$rc"
     fi
   else
-    echo "     hermes-termux restart-gateway (uses Hermes' own CLI;"
-    echo "      do not kill the old PID from a Hermes chat session)"
+    echo "     skipped (--no-restart-gateway); run: hermes-termux restart-gateway"
     echo "   (gateway loaded-vs-current details printed by hermes-activate.sh above)"
   fi
 else

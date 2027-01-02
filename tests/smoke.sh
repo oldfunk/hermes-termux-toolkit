@@ -29,11 +29,27 @@ if [ -n "$pids" ]; then
     echo "gw-release-ok: PID $p -> ${rel:-unknown}"
   done
 fi
-bash bin/hermes-termux.sh --help | grep -q 'restart-gateway'
-bash bin/hermes-termux.sh --help | grep -q -- '--restart-gateway'
-if bash bin/hermes-termux-update.sh --no-switch --restart-gateway >/dev/null 2>&1; then
-  echo "FAIL: --no-switch --restart-gateway should be rejected" >&2
-  exit 1
-fi
+help_out="$(bash bin/hermes-termux.sh --help)"
+grep -q 'restart-gateway' <<<"$help_out"
+grep -q -- '--no-restart-gateway' <<<"$help_out"
+grep -q 'wake-session' <<<"$help_out"
+bash bin/hermes-termux.sh wake-session --dry-run --session local-smoke-test >/dev/null
+plan="$(HERMES_SESSION_ID=local-smoke bash bin/hermes-termux-update.sh --dry-run)"
+grep -q 'restart-gateway: 1' <<<"$plan"
+grep -q 'wake-session: 1 (local-smoke)' <<<"$plan"
+plan="$(HERMES_SESSION_ID=local-smoke bash bin/hermes-termux-update.sh --no-restart-gateway --dry-run)"
+grep -q 'restart-gateway: 0' <<<"$plan"
+grep -q 'wake-session: 0' <<<"$plan"
+plan="$(HERMES_SESSION_ID=local-smoke bash bin/hermes-termux-update.sh --no-wake-session --dry-run)"
+grep -q 'restart-gateway: 1' <<<"$plan"
+grep -q 'wake-session: 0' <<<"$plan"
+for bad in "--no-switch --restart-gateway" "--no-switch --wake-session" "--no-restart-gateway --wake-session"; do
+  if bash bin/hermes-termux-update.sh $bad >/dev/null 2>&1; then
+    echo "FAIL: update $bad should be rejected" >&2
+    exit 1
+  fi
+done
+wake_plan="$(bash bin/hermes-restart-gateway.sh --dry-run --wake-session local-smoke-test)"
+grep -q 'hermes-wake-session.sh' <<<"$wake_plan"
 bash bin/hermes-termux.sh restart-gateway --dry-run
 echo "smoke: PASS"

@@ -52,6 +52,13 @@ fi
 
 chmod +x "$TOOLKIT_DIR"/bin/*.sh
 ln -sf "$TOOLKIT_DIR/bin/hermes-termux.sh" "$PREFIX/bin/hermes-termux"
+SKILL_SRC="$TOOLKIT_DIR/skill/hermes-termux-update/SKILL.md"
+SKILL_DST="$HOME/.hermes/skills/hermes-termux-update/SKILL.md"
+if [ -f "$SKILL_SRC" ]; then
+  mkdir -p "$(dirname "$SKILL_DST")"
+  cp "$SKILL_SRC" "$SKILL_DST"
+  echo "== skill installed: $SKILL_DST"
+fi
 echo "== hermes-termux installed: $PREFIX/bin/hermes-termux"
 echo "   try: hermes-termux status | hermes-termux doctor"
 echo ""
@@ -60,4 +67,4 @@ echo "== starting: hermes-termux install $TAG $EXTRA"
 echo "== bootstrap done. Next:"
 echo "   hermes-termux doctor          # graded self-check"
 echo "   hermes-termux restart-gateway # load the new code (version-aware, official CLI)"
-echo "   (later: hermes-termux update --restart-gateway  # update + restart in one step)"
+echo "   hermes-termux update          # later: update + auto-restart + wake this chat"

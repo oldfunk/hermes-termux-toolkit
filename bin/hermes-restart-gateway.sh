@@ -20,14 +20,21 @@ source "$SCRIPT_DIR/hermes-gw-lib.sh"
 
 DRY=0
 KEEP_IDLE=0
-for arg in "$@"; do
-  case "$arg" in
-    --dry-run) DRY=1 ;;
-    --keep-idle-exit) KEEP_IDLE=1 ;;
+WAKE_SESSION=""
+WAKE_PROMPT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY=1; shift ;;
+    --keep-idle-exit) KEEP_IDLE=1; shift ;;
+    --wake-session) WAKE_SESSION="${2:-}"; shift 2 ;;
+    --wake-session=*) WAKE_SESSION="${1#*=}"; shift ;;
+    --wake-prompt) WAKE_PROMPT="${2:-}"; shift 2 ;;
+    --wake-prompt=*) WAKE_PROMPT="${1#*=}"; shift ;;
     -h|--help)
       echo "Usage: hermes-restart-gateway.sh [--dry-run] [--keep-idle-exit]"
+      echo "       [--wake-session ID] [--wake-prompt TEXT]"
       exit 0 ;;
-    *) echo "unknown option: $arg" >&2; exit 2 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
@@ -46,6 +53,21 @@ idle_sec="$(gw_idle_exit_seconds)"
 if [ "$KEEP_IDLE" = 0 ] && [ "$idle_sec" != "0" ] && [ "$idle_sec" != "0.0" ]; then
   echo "disabling on-demand idle exit (was ${idle_sec}s): hermes config set gateway.unmanaged_idle_exit_seconds 0"
   [ "$DRY" = 1 ] || hermes config set gateway.unmanaged_idle_exit_seconds 0 >/dev/null
+fi
+
+if [ -n "$WAKE_SESSION" ]; then
+  old_pids="$(gw_pids | tr '\n' ' ')"
+  echo "wake session after restart: $WAKE_SESSION (log: $ROOT/logs/wake-session.log)"
+  if [ "$DRY" = 1 ]; then
+    echo "[dry-run] would run: hermes-wake-session.sh --session $WAKE_SESSION --old-pids \"$old_pids\""
+  else
+    mkdir -p "$ROOT/logs"
+    if [ -n "$WAKE_PROMPT" ]; then
+      setsid "$SCRIPT_DIR/hermes-wake-session.sh" --session "$WAKE_SESSION" --prompt "$WAKE_PROMPT" --old-pids "$old_pids" >>"$ROOT/logs/wake-session.log" 2>&1 < /dev/null &
+    else
+      setsid "$SCRIPT_DIR/hermes-wake-session.sh" --session "$WAKE_SESSION" --old-pids "$old_pids" >>"$ROOT/logs/wake-session.log" 2>&1 < /dev/null &
+    fi
+  fi
 fi
 
 if [ "$DRY" = 1 ]; then

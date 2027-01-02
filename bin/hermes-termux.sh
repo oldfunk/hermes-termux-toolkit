@@ -4,11 +4,12 @@
 # the thing") without pretending to be `hermes` itself:
 #
 #   hermes-termux install [TAG]     first install / repair (same as update)
-#   hermes-termux update [TAG]      latest stable (or TAG), build + switch
+#   hermes-termux update [TAG]      latest stable (or TAG), build + switch;
+#                                   auto-restarts gateway and wakes this chat
 #   hermes-termux update --no-switch  build + check only
-#   hermes-termux update --restart-gateway
-#                                   build + switch + restart gateway
-#                                   (ends the current chat turn)
+#   hermes-termux update --no-restart-gateway  switch but leave gateway running
+#   hermes-termux update --no-wake-session     restart without waking the chat
+#   hermes-termux wake-session [ID]  resume a session after a manual restart
 #   hermes-termux update --fast     concurrency 2 (only with phantom
 #                                   monitoring off; see update script)
 #   hermes-termux rollback [TAG]    point current back (default: previous)
@@ -42,11 +43,18 @@ hermes-termux — Hermes Agent on Termux, from official stable source
 
 Usage:
   hermes-termux install [TAG]        First install (same engine as update)
-  hermes-termux update [TAG]         Update to latest stable (or TAG)
+  hermes-termux update [TAG]         Update to latest stable (or TAG). After a
+                                     successful switch it restarts the gateway
+                                     and wakes this chat session (when
+                                     HERMES_SESSION_ID is set) with a
+                                     continuation turn.
   hermes-termux update --no-switch   Build + self-check only, no switch
-  hermes-termux update --restart-gateway
-                                   Update, switch, then restart the gateway
-                                   (ends the current chat turn)
+  hermes-termux update --no-restart-gateway
+                                     Switch but leave the running gateway alone
+  hermes-termux update --no-wake-session
+                                     Restart the gateway but do not wake the chat
+  hermes-termux wake-session [ID]    Resume a session after a manual restart
+                                     (default: $HERMES_SESSION_ID)
   hermes-termux update --fast        Concurrency 2 (needs phantom monitoring off)
   hermes-termux rollback [TAG]       Roll back (default: previous release)
   hermes-termux restart-gateway      Version-aware restart via `hermes gateway restart`
@@ -98,6 +106,9 @@ case "$cmd" in
     ;;
   restart-gateway)
     exec "$SCRIPT_DIR/hermes-restart-gateway.sh" "$@"
+    ;;
+  wake-session)
+    exec "$SCRIPT_DIR/hermes-wake-session.sh" "$@"
     ;;
   doctor)
     exec "$SCRIPT_DIR/hermes-doctor.sh" "$@"

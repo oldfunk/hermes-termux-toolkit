@@ -31,16 +31,18 @@ curl -fsSL https://raw.githubusercontent.com/oldfunk/hermes-termux-toolkit/main/
 
 ```bash
 hermes-termux install            # 首次安装（= 更新同一引擎）
-hermes-termux update             # 更新到最新稳定版；hermes-termux update <TAG> 指定版本（如 v1.1.1）
+hermes-termux update             # 更新到最新稳定版；切换后自动重启网关并拉起当前会话
 hermes-termux update --no-switch # 只构建+自检，不切换
-hermes-termux update --restart-gateway  # 更新+切换+重启网关（会结束当前聊天回合）
+hermes-termux update --no-restart-gateway # 只切换，不重启网关
+hermes-termux update --no-wake-session    # 重启网关但不自动续跑会话
+hermes-termux wake-session       # 手动拉起会话（重启后；默认 $HERMES_SESSION_ID）
 hermes-termux update --fast      # 并发 2（仅当系统关闭子进程监控时放行，见下）
 hermes-termux doctor             # 分级自检；hermes-termux doctor --fix 顺手修配置残留
 hermes-termux status             # 看当前版本 / 已构建版本 / 上游最新
 hermes-termux rollback           # 回滚到上一个版本（或 hermes-termux rollback <TAG>）
 hermes-termux restart-gateway    # 按版本感知安全重启网关（走 hermes gateway restart --detach）
 ```
-切换后网关仍跑旧代码，用 `hermes-termux restart-gateway` 加载新版本；它先关掉按需网关的空闲自退（`gateway.unmanaged_idle_exit_seconds=0`），再交给 Hermes 自己的 CLI 完成替换，不要在 Hermes 对话会话里手杀旧 PID。`hermes-termux status` 会显示网关**实际加载**的版本（`status`/`doctor` 读进程环境里的 `HERMES_RELEASE`（wrapper 导出）或 `/proc/<pid>/maps`，不轻信 argv）。想一次性完成切换和重启，用 `hermes-termux update --restart-gateway`（默认 `update` 只构建切换并提示手动重启）。
+切换后网关仍跑旧代码，用 `hermes-termux restart-gateway` 加载新版本；它先关掉按需网关的空闲自退（`gateway.unmanaged_idle_exit_seconds=0`），再交给 Hermes 自己的 CLI 完成替换，不要在 Hermes 对话会话里手杀旧 PID。`hermes-termux status` 会显示网关**实际加载**的版本（`status`/`doctor` 读进程环境里的 `HERMES_RELEASE`（wrapper 导出）或 `/proc/<pid>/maps`，不轻信 argv）。想一次性完成切换和重启，用 `hermes-termux update`：现在默认在切换后自动重启网关；如果设置了 `HERMES_SESSION_ID`（在 Hermes 会话里运行时会自动设置），它会在重启前用 `setsid` 启动一个续跑助手（`hermes-wake-session.sh`），等旧网关 PID 退出、新网关健康后，用 `hermes chat --resume <会话 id> -Q -q <续跑提示>` 往同一会话提交一条续跑消息，聊天会自动被拉起，不必手动重发。日志：`~/hermes-src/logs/wake-session.log`。不想要自动重启/自动续跑：`--no-restart-gateway` / `--no-wake-session`；自定义续跑提示：`--wake-prompt`。手动重启仍可用 `hermes-termux restart-gateway`（可配 `--wake-session <id>`）。
 
 手动方式（不用一行脚本）：`pkg install -y uv git curl clang rust build-essential pkg-config libjpeg-turbo libtiff libwebp libheif` → `git clone https://github.com/oldfunk/hermes-termux-toolkit.git` → `ln -sf ~/hermes-termux-toolkit/bin/hermes-termux.sh $PREFIX/bin/hermes-termux` → `hermes-termux install`。底层脚本 `bin/hermes-termux-update.sh` 等仍可直接调用。前置缺任何一个都会在构建中途以“找不到头文件/编译器”的形式失败——一行脚本已自动检查并补齐这一整套。
 
@@ -134,16 +136,18 @@ That gives you a `hermes-termux` command (subcommands, like the official `hermes
 
 ```bash
 hermes-termux install            # first install (same engine as update)
-hermes-termux update             # latest stable; hermes-termux update <TAG> to pin (e.g. v1.1.1)
+hermes-termux update             # latest stable; restarts gateway + wakes this chat
 hermes-termux update --no-switch # build + check only, no switch
-hermes-termux update --restart-gateway   # update, switch, and restart the gateway in one step (ends the current chat turn)
+hermes-termux update --no-restart-gateway  # switch, leave the gateway running
+hermes-termux update --no-wake-session     # restart without waking the chat
+hermes-termux wake-session       # resume a session after a manual restart (default: $HERMES_SESSION_ID)
 hermes-termux update --fast      # concurrency 2 (only if system monitoring is off)
 hermes-termux doctor             # graded self-check; add --fix to apply remedies
 hermes-termux status             # current / built / newest upstream at a glance
 hermes-termux rollback           # previous release (or hermes-termux rollback <TAG>)
 hermes-termux restart-gateway    # version-aware restart via `hermes gateway restart --detach`
 ```
-After switching, the running gateway still has the old code loaded. Use `hermes-termux restart-gateway`: it disables on-demand idle retirement (`gateway.unmanaged_idle_exit_seconds: 0`) and delegates the replacement to Hermes' own CLI. Never hand-kill the old PID from inside a Hermes chat session — its owner-death `process_supervisor.sh` reaps the agent's tool processes. `status` and `doctor` verify the *loaded* release from the gateway process's `HERMES_RELEASE` (exported by the wrapper) or `/proc/<pid>/maps`, not from argv. For one-step behavior, `hermes-termux update --restart-gateway` builds, switches, and restarts; without it, `update` only prints the restart command.
+After switching, the running gateway still has the old code loaded. Use `hermes-termux restart-gateway`: it disables on-demand idle retirement (`gateway.unmanaged_idle_exit_seconds: 0`) and delegates the replacement to Hermes' own CLI. Never hand-kill the old PID from inside a Hermes chat session — its owner-death `process_supervisor.sh` reaps the agent's tool processes. `status` and `doctor` verify the *loaded* release from the gateway process's `HERMES_RELEASE` (exported by the wrapper) or `/proc/<pid>/maps`, not from argv. `hermes-termux update` restarts the gateway after a successful switch by default. When `HERMES_SESSION_ID` is set (it is inside a Hermes chat), it first spawns a detached `hermes-wake-session.sh` helper; once the old gateway PID is gone and the new one is healthy, the helper runs `hermes chat --resume <session-id> -Q -q <prompt>`, which submits a continuation turn into the same session so the chat resumes without the user resending. Opt out with `--no-restart-gateway` / `--no-wake-session`; override the prompt with `--wake-prompt`. Log: `~/hermes-src/logs/wake-session.log`.
 
 Manual route (no one-liner): `pkg install -y uv git curl clang rust build-essential pkg-config libjpeg-turbo libtiff libwebp libheif` → `git clone https://github.com/oldfunk/hermes-termux-toolkit.git` → `ln -sf ~/hermes-termux-toolkit/bin/hermes-termux.sh $PREFIX/bin/hermes-termux` → `hermes-termux install`. The scripts in `bin/` remain directly callable. Missing any prerequisite fails mid-build (no compiler / missing headers) — the one-liner checks and installs the full set.
 
@@ -190,7 +194,7 @@ $PREFIX/bin/hermes          # wrapper: exec current/.venv/bin/python -m hermes_c
 - `hermes --version` shows `vunknown` / `Install method: unknown`: normal for a source deploy (no install stamp); the release directory name is the version.
 - CLI runs may still print `install out of sync (ffmpeg/npm/ripgrep)`: they resolve via the system PATH (usually newer `pkg` builds) and are simply unregistered in Hermes' pm store. Do **not** run `hermes pm install` to silence it — that duplicates the toolchain.
 - `nemo_relay` `ModuleNotFoundError`: inevitable on Termux; relay no-ops automatically. See doctor.
-- Restart the gateway after switching with `hermes-termux restart-gateway`; never run two gateways against the same `~/.hermes`. `update` does not restart by default — add `--restart-gateway` to do both in one step. A restart ends the current chat turn, so prefer a plain Termux shell when possible.
+- `hermes-termux update` restarts the gateway by default and, when `HERMES_SESSION_ID` is set, schedules a wake helper that submits a continuation turn to that session after the restart. Opt out with `--no-restart-gateway` or `--no-wake-session`; never run two gateways against the same `~/.hermes`.
 - Prerequisites (official repos): `uv git curl clang rust build-essential pkg-config libjpeg-turbo libtiff libwebp libheif` (the one-liner installs the full set). Don't point apt at third-party mirrors to "speed things up" — supply-chain integrity first.
 - **Slow phone builds are normal**: cold serial builds take tens of minutes at least, longer on old devices; a single crate may compile for minutes with a static log. Judge by the progress bar / live process, not by log growth.
 - Concurrency defaults to serial 1; `--fast` (2) is honored only with child-process monitoring off and refused with an explanation otherwise (parallel builds can be silently killed).

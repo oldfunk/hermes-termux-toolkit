@@ -29,13 +29,15 @@ you need). Prefer the official path whenever it works.
 ```bash
 curl -fsSL https://raw.githubusercontent.com/oldfunk/hermes-termux-toolkit/main/install.sh | bash
 hermes-termux install            # first install (same engine as update)
-hermes-termux update             # latest stable; add a tag (e.g. v1.2.3) to pin
+hermes-termux update             # latest stable; auto-restarts gateway and wakes this chat (HERMES_SESSION_ID)
 hermes-termux update --no-switch # build + self-check only, do not switch
-hermes-termux update --restart-gateway  # update + switch + restart in one step (ends the current chat turn)
+hermes-termux update --no-restart-gateway  # switch but leave the running gateway alone
+hermes-termux update --no-wake-session     # restart but do not wake the chat
+hermes-termux wake-session       # resume a session after a manual restart (default: $HERMES_SESSION_ID)
 hermes-termux doctor             # graded self-check (see below)
 hermes-termux status             # current / built / newest upstream / gateway loaded version
 hermes-termux rollback           # previous release (or rollback <tag>)
-hermes-termux restart-gateway    # version-aware gateway restart (official CLI)
+hermes-termux restart-gateway    # version-aware gateway restart (official CLI); --wake-session ID resumes after
 ```
 
 Manual equivalent: `pkg install -y uv git curl clang rust build-essential pkg-config libjpeg-turbo libtiff libwebp libheif`, clone
@@ -70,8 +72,8 @@ only — do not point apt at third-party mirrors.
    Prerequisites on a fresh Termux (missing any fails mid-build):
    `uv git curl clang rust build-essential pkg-config libjpeg-turbo
    libtiff libwebp libheif` — the bootstrap installs them.
-4. **Switch + version-aware restart:** run `hermes-termux update` — or `hermes-termux update --restart-gateway` to build, switch, and restart in one step (it still ends the live chat turn). Activation records `~/hermes-src/previous`
-   and prints the gateway's loaded-vs-current state. If a restart is needed, run `hermes-termux restart-gateway` (prefer from a plain Termux shell — restarting ends live chat turns). Verify with `hermes-termux status` and
+4. **Switch + auto-restart + wake:** run `hermes-termux update`. After a successful switch it restarts the gateway by default; if `HERMES_SESSION_ID` is set (true inside a Hermes chat) it also spawns a detached wake helper so the current chat resumes automatically after the restart (see "Self-update from a live chat" below). Activation records `~/hermes-src/previous`
+   and prints the gateway's loaded-vs-current state. If you only want to switch, add `--no-restart-gateway` and restart later with `hermes-termux restart-gateway` (prefer from a plain Termux shell — restarting ends live chat turns). Verify with `hermes-termux status` and
    `hermes-termux doctor`: the gateway's loaded release (from the process's `HERMES_RELEASE` or `/proc/<pid>/maps`) must equal `current`, and `9120` answers 302 to `/login`.
    See "Version-aware gateway restart" below for why the old kill recipe is wrong.
 5. **Long builds need a heartbeat.** Launch them as a tracked background
@@ -100,6 +102,20 @@ was written for older Hermes and is **wrong for newer versions**:
   (unless `--keep-idle-exit`), calls `hermes gateway restart --detach -y`,
   then prints all gateway PIDs with their loaded releases and the webapp code.
   `--dry-run` prints the plan without touching processes.
+
+## Self-update from a live chat (auto-restart + wake)
+
+`hermes-termux update` is now self-contained for an AI running inside Hermes:
+
+- After a successful switch it restarts the gateway by default (no extra flag).
+- When `HERMES_SESSION_ID` is set — it is set in every Hermes chat tool environment — it starts `hermes-wake-session.sh` with `setsid` *before* the restart, with the current gateway PIDs as `--old-pids`. The helper survives the old gateway's owner-death supervisor, waits until those PIDs are gone and the new gateway is healthy, runs `hermes sessions discard <id> -y` (a no-op for a planned restart; clears a crash-fenced unknown admission), then runs:
+  `hermes chat --resume <id> -Q -q "<wake prompt>"`
+  That CLI call is gateway-backed (`prompt.submit`), so the turn runs in the same session; the Desktop/Web client sees the continuation and the user does not have to resend.
+- Default wake prompt: `【自动续跑】网关已重启到 <tag>；请先运行 hermes-termux status 和 hermes-termux doctor 确认，然后继续之前被中断的任务并向用户汇报。不要再次重启网关。` Override with `--wake-prompt "..."`; the prompt must be self-contained and must not trigger another update/restart.
+- Logs: `~/hermes-src/logs/wake-session.log`. The helper exits non-zero if the gateway never becomes healthy within 180 s.
+- Opt out: `--no-restart-gateway` (switch only; gateway keeps old code) or `--no-wake-session` (restart without resuming the chat). `--wake-session` / `--wake-session=<id>` forces/names the session; `--dry-run` prints the plan (version, switch, restart, wake) without building.
+- Manual restarts can use the same helper: `hermes-termux restart-gateway --wake-session "$HERMES_SESSION_ID"` or after the fact `hermes-termux wake-session [id]`.
+- Before running an auto-restarting update from a chat, tell the user the current turn will be interrupted and a continuation turn will arrive automatically — do not resend the old request or start a second update.
 
 ## Warning grades — read before "fixing" anything
 
@@ -165,8 +181,10 @@ instead of concluding "clean" from `--version` alone.
   release so `hermes-termux rollback` picks it deterministically; if the
   newer release migrated the database, restore the pre-upgrade backup
   before running the old code again.
-- Restarting the gateway on a phone hosting the user's live Hermes is
-  the user's call: explain the plan, then act only with their go-ahead.
+- The user explicitly asked for auto-restart + auto-wake on
+  `hermes-termux update`; still announce the restart before running it.
+  Use `--no-restart-gateway` to opt out for a specific run; standalone
+  `hermes-termux restart-gateway` remains the user's call.
 
 ## Layout (what the toolkit creates)
 
