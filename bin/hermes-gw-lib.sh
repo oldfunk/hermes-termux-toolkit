@@ -1,10 +1,12 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # Shared gateway-inspection helpers for hermes-termux-toolkit.
 #
-# Loaded release is read from /proc/<pid>/maps, NOT from argv or the `current`
-# symlink: `$PREFIX/bin/hermes` always execs `current/.venv/bin/python`, so a
-# daemon booted before an update still shows `current` in its cmdline while its
-# mmap entries keep the release directory it actually loaded.
+# Loaded release is read from HERMES_RELEASE in the process environment
+# (the $PREFIX/bin/hermes wrapper exports it), then from /proc/<pid>/maps,
+# NOT from argv or the `current` symlink: the wrapper execs
+# `current/.venv/bin/python`, so a daemon booted before an update still
+# shows `current` in its cmdline while its mmap entries keep the release
+# directory it actually loaded.
 
 ROOT="${HERMES_SRC_ROOT:-$HOME/hermes-src}"
 
@@ -18,6 +20,14 @@ gw_cmdline() {
 
 gw_release() {
   local rel
+  # The wrapper exports HERMES_RELEASE, so a gateway started through it
+  # reports the release it was launched from even when the `current` symlink
+  # has since moved (and even when no native extension maps the release path).
+  rel="$(tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | sed -n 's/^HERMES_RELEASE=//p' | head -1 || true)"
+  if [ -n "$rel" ] && [ -x "$ROOT/releases/$rel/.venv/bin/hermes" ]; then
+    printf '%s' "$rel"
+    return 0
+  fi
   rel="$(grep -oE 'releases/v[0-9]+\.[0-9]+\.[0-9]+[^/]*' "/proc/$1/maps" 2>/dev/null \
     | head -1 | sed 's#.*releases/##' || true)"
   if [ -z "$rel" ]; then

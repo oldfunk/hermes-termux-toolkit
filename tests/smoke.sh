@@ -30,5 +30,10 @@ if [ -n "$pids" ]; then
   done
 fi
 bash bin/hermes-termux.sh --help | grep -q 'restart-gateway'
+bash bin/hermes-termux.sh --help | grep -q -- '--restart-gateway'
+if bash bin/hermes-termux-update.sh --no-switch --restart-gateway >/dev/null 2>&1; then
+  echo "FAIL: --no-switch --restart-gateway should be rejected" >&2
+  exit 1
+fi
 bash bin/hermes-termux.sh restart-gateway --dry-run
 echo "smoke: PASS"

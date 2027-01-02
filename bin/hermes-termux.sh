@@ -6,6 +6,9 @@
 #   hermes-termux install [TAG]     first install / repair (same as update)
 #   hermes-termux update [TAG]      latest stable (or TAG), build + switch
 #   hermes-termux update --no-switch  build + check only
+#   hermes-termux update --restart-gateway
+#                                   build + switch + restart gateway
+#                                   (ends the current chat turn)
 #   hermes-termux update --fast     concurrency 2 (only with phantom
 #                                   monitoring off; see update script)
 #   hermes-termux rollback [TAG]    point current back (default: previous)
@@ -41,6 +44,9 @@ Usage:
   hermes-termux install [TAG]        First install (same engine as update)
   hermes-termux update [TAG]         Update to latest stable (or TAG)
   hermes-termux update --no-switch   Build + self-check only, no switch
+  hermes-termux update --restart-gateway
+                                   Update, switch, then restart the gateway
+                                   (ends the current chat turn)
   hermes-termux update --fast        Concurrency 2 (needs phantom monitoring off)
   hermes-termux rollback [TAG]       Roll back (default: previous release)
   hermes-termux restart-gateway      Version-aware restart via `hermes gateway restart`

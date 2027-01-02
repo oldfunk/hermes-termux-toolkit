@@ -29,6 +29,7 @@ if [ -n "$prev" ] && [ "$prev" != "$VERSION" ]; then
 fi
 cat > "$PREFIX_BIN/hermes" <<EOF
 #!/data/data/com.termux/files/usr/bin/sh
+export HERMES_RELEASE="$VERSION"
 exec "$ROOT/current/.venv/bin/python" -m hermes_cli.main "\$@"
 EOF
 chmod +x "$PREFIX_BIN/hermes"

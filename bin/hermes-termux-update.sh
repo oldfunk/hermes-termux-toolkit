@@ -13,8 +13,12 @@
 #
 # Usage:
 #   hermes-termux-update.sh [TAG] [--no-switch] [--keep-tarball] [--fast]
+#                          [--restart-gateway]
 #     TAG          release tag like v1.1.1; default: latest stable from GitHub
 #     --no-switch  build + self-check only, do not activate
+#     --restart-gateway
+#                  after a successful switch, restart the gateway with
+#                  hermes-restart-gateway.sh (ends the current chat turn)
 #     --keep-tarball  keep releases/<TAG>.tar.gz after a successful build
 #     --fast       concurrency 2 instead of the default serial 1. Only
 #                  honored when Android's phantom-process monitoring is
@@ -35,15 +39,22 @@ VERSION=""
 SWITCH=1
 KEEP_TARBALL=0
 FAST=0
+RESTART_GATEWAY=0
 for arg in "$@"; do
   case "$arg" in
     --no-switch) SWITCH=0 ;;
     --keep-tarball) KEEP_TARBALL=1 ;;
     --fast) FAST=1 ;;
+    --restart-gateway) RESTART_GATEWAY=1 ;;
     -*) echo "unknown option: $arg" >&2; exit 2 ;;
     *) VERSION="$arg" ;;
   esac
 done
+
+if [ "$RESTART_GATEWAY" = 1 ] && [ "$SWITCH" = 0 ]; then
+  echo "error: --restart-gateway requires a switch; drop --no-switch" >&2
+  exit 2
+fi
 
 UV=""
 for cand in "${HERMES_UV:-}" "$PREFIX/bin/uv" "$ROOT/bin/uv"; do
@@ -326,9 +337,24 @@ if [ "$SWITCH" = 1 ]; then
     echo "       build succeeded at $REL; activate manually with hermes-activate.sh $VERSION" >&2
     exit 1
   fi
-  echo "   gateway restart: hermes-termux restart-gateway (uses Hermes' own CLI;"
-  echo "                    do not kill the old PID from a Hermes chat session)"
-  echo "   (gateway loaded-vs-current details printed by hermes-activate.sh above)"
+  echo "   gateway restart:"
+  if [ "$RESTART_GATEWAY" = 1 ]; then
+    echo "     automatic (--restart-gateway; this ends the current chat turn)"
+    rc=0
+    if command -v setsid >/dev/null 2>&1; then
+      setsid --wait "$SCRIPT_DIR/hermes-restart-gateway.sh" || rc=$?
+    else
+      "$SCRIPT_DIR/hermes-restart-gateway.sh" || rc=$?
+    fi
+    if [ "$rc" -ne 0 ]; then
+      echo "error: gateway restart failed (exit $rc); run: hermes-termux restart-gateway" >&2
+      exit "$rc"
+    fi
+  else
+    echo "     hermes-termux restart-gateway (uses Hermes' own CLI;"
+    echo "      do not kill the old PID from a Hermes chat session)"
+    echo "   (gateway loaded-vs-current details printed by hermes-activate.sh above)"
+  fi
 else
   echo "   --no-switch: built and checked $VERSION at $REL (not activated)"
 fi

@@ -31,6 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/oldfunk/hermes-termux-toolkit/main/
 hermes-termux install            # first install (same engine as update)
 hermes-termux update             # latest stable; add a tag (e.g. v1.2.3) to pin
 hermes-termux update --no-switch # build + self-check only, do not switch
+hermes-termux update --restart-gateway  # update + switch + restart in one step (ends the current chat turn)
 hermes-termux doctor             # graded self-check (see below)
 hermes-termux status             # current / built / newest upstream / gateway loaded version
 hermes-termux rollback           # previous release (or rollback <tag>)
@@ -69,13 +70,9 @@ only — do not point apt at third-party mirrors.
    Prerequisites on a fresh Termux (missing any fails mid-build):
    `uv git curl clang rust build-essential pkg-config libjpeg-turbo
    libtiff libwebp libheif` — the bootstrap installs them.
-4. **Switch + version-aware restart:** run `hermes-termux update` (or the
-   activate step the toolkit offers). Activation records `~/hermes-src/previous`
-   and prints the gateway's loaded-vs-current state. If a restart is needed,
-   run `hermes-termux restart-gateway` (prefer from a plain Termux shell —
-   restarting ends live chat turns). Verify with `hermes-termux status` and
-   `hermes-termux doctor`: the gateway's loaded release (from
-   `/proc/<pid>/maps`) must equal `current`, and `9120` answers 302 to `/login`.
+4. **Switch + version-aware restart:** run `hermes-termux update` — or `hermes-termux update --restart-gateway` to build, switch, and restart in one step (it still ends the live chat turn). Activation records `~/hermes-src/previous`
+   and prints the gateway's loaded-vs-current state. If a restart is needed, run `hermes-termux restart-gateway` (prefer from a plain Termux shell — restarting ends live chat turns). Verify with `hermes-termux status` and
+   `hermes-termux doctor`: the gateway's loaded release (from the process's `HERMES_RELEASE` or `/proc/<pid>/maps`) must equal `current`, and `9120` answers 302 to `/login`.
    See "Version-aware gateway restart" below for why the old kill recipe is wrong.
 5. **Long builds need a heartbeat.** Launch them as a tracked background
    job with completion notification (about once a minute; widen to
@@ -87,10 +84,7 @@ only — do not point apt at third-party mirrors.
 The old rule "stop the old gateway PID, then start `hermes gateway run --quiet`"
 was written for older Hermes and is **wrong for newer versions**:
 
-- `$PREFIX/bin/hermes` always execs `current/.venv/bin/python`, so a daemon
-  booted before an update still shows `hermes-src/current` in `ps`/argv even
-  though it has the old release mapped in memory. Check `/proc/<pid>/maps`
-  (`releases/vX.Y.Z`) to know what code is actually loaded.
+- `$PREFIX/bin/hermes` always execs `current/.venv/bin/python`, so a daemon booted before an update still shows `hermes-src/current` in `ps`/argv even though it has the old release mapped in memory. Check `/proc/<pid>/maps` (`releases/vX.Y.Z`) to know what code is actually loaded. The wrapper also exports `HERMES_RELEASE`, and `gw_release` reads it from `/proc/<pid>/environ` first, which is more reliable when the release has no native extension mapped.
 - The gateway spawns an owner-death `process_supervisor.sh`: when the daemon
   dies, it reaps the process groups registered to it. Killing the old PID
   from inside a Hermes chat session therefore kills the agent's own restart
